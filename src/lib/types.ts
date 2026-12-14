@@ -147,6 +147,30 @@ export interface WritingEnrichment {
   note?: string;
 }
 
+/** 사용자가 직접 만든 영어 문장(글·말)의 AI 검수 결과. */
+export type ReviewVerdict = 'correct' | 'minor' | 'wrong';
+
+export interface SentenceFix {
+  /** 사용자 답에 있던 부분 */
+  from: string;
+  /** 고친 부분 */
+  to: string;
+  /** 한국어 이유 (짧게) */
+  why: string;
+}
+
+export interface SentenceReview {
+  /** correct = 고칠 것 없음 / minor = 뜻은 통하지만 오류 있음 / wrong = 뜻이 다르거나 문장이 안 됨 */
+  verdict: ReviewVerdict;
+  /** 사용자 답을 최소한으로 고친 전체 문장 (correct면 답 그대로) */
+  corrected: string;
+  /** corrected의 한국어 뜻 */
+  korean: string;
+  fixes: SentenceFix[];
+  /** 더 자연스러운 표현 제안 등 한 줄 (없을 수 있다) */
+  comment?: string;
+}
+
 /** Notion "TOEFL Writing" DB 한 행. 사용자가 공부하며 쓴 영어 문장 — Notion이 원본 저장소다. */
 export interface WritingEntry {
   /** Notion page id (하이픈 없는 32자) */

@@ -20,6 +20,10 @@
 > - **앱 로그인 토큰(사용자 확정 2026-12-14)**: 지금 웹은 비밀번호 → HMAC 서명 세션 토큰(30일)을 `hs` 쿠키로 준다(`web-auth.ts`). 앱은 같은 토큰을 `/api/login` 응답 본문으로 받아
 >   **키체인**에 두고 `Authorization: Bearer`로 보낸다(WebFn이 쿠키와 헤더 둘 다 받게). 비밀번호 자체는 기기에 저장하지 않는다. Face ID는 키체인 항목을 여는 잠금.
 >   만료 전에 쓰면 새 토큰으로 갈아 주는 방식(슬라이딩)으로 재로그인을 줄인다. 비밀번호를 바꾸면 서명 키가 바뀌어 모든 기기가 풀린다(지금과 같음).
+> - **백엔드 1차 (develop PR, Prod 미반영)**: ① 앱 토큰 — `/api/login` `client:"app"` → 본문 `{token, expiresAt}`, `Authorization: Bearer`/`x-hariesse-token` 인증, `POST /api/session/refresh`.
+>   ② `POST /api/review` `{answer, korean?, pageId?, spoken?}` → `{review:{verdict: correct|minor|wrong, corrected, korean, fixes[], comment?}, remaining}` (판정만, 저장 안 함, 하루 150회).
+>   검증: tsc, 단위테스트 275개. **배포 후 확인할 것**: CloudFront가 `Authorization` 헤더를 WebFn까지 넘기는지(안 넘기면 앱은 `x-hariesse-token`을 쓴다 — 둘 다 받게 해 둠), 실제 Bedrock 판정 품질.
+>   **아직 안 한 것**: DB 원본 전환(VocabFn·WritingFn·웹 핸들러의 Notion 쓰기 제거, 30분 동기화 제거, 기존 행 옮기기), 말하기·해석 미션 집계, 본 문장 저장 API.
 > - 시안: Claude 디자인 캔버스 "hariesse 앱 디자인"(`https://claude.ai/artifact/5RXB4c4M4zdmrgGFQZCuer`, 소유자만 열림). 룩은 웹과 같은 밝은 종이색 + 초록(nadeliv 다크 세이지 아님), 영어는 세리프.
 
 > 🌐 **2026-11-22 웹 "오늘의 미션" 증분 — 2026-11-22 배포 완료** (PR #26 → develop 095590c, Prod PR #28 → dd7d03a, Deploy 워크플로 성공).
