@@ -23,8 +23,6 @@ export interface TodayPayload {
   quizIds: string[];
   /** 오늘 읽음으로 표시한 글 */
   techIds: string[];
-  /** 마지막 Notion 동기화 시각 (ISO). 한 번도 안 했으면 없음 */
-  syncedAt?: string;
 }
 
 export interface LibraryPayload {

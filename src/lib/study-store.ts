@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
@@ -5,24 +6,25 @@ import {
   PutCommand,
   DeleteCommand,
   QueryCommand,
+  UpdateCommand,
   BatchWriteCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { DEFAULTS } from './constants';
-import { queryDatabase, parseVocabPage } from './notion-vocab';
-import { parseWritingPage } from './notion-writing';
-import { diffMirror } from '../domain/mirror';
+import { normalizeVocabKey } from '../domain/vocab';
 import { emptyDay, type DayRecord, type MissionSettings } from '../domain/missions';
 import type { LoginState } from '../domain/web-auth';
 import type { Article, Category, VocabEntry, WritingEntry } from './types';
 
 /**
- * 학습 테이블 (pk, sk) — 웹(WebFn) 전용.
- *   VOCAB   / <pageId>      Notion "TOEFL Vocab" 행의 사본
- *   WRITING / <pageId>      Notion "TOEFL Writing" 행의 사본
+ * 학습 테이블 (pk, sk) — 단어장·Writing 문장의 **원본 저장소** (2026-12-14 결정. 그 전엔 Notion이 원본이고 여기는 사본이었다).
+ *   VOCAB   / <id>          표현·문장 한 건
+ *   WRITING / <id>          Writing 문장 한 건
+ *   TRASH   / <KIND>#<id>   삭제한 행 (되살릴 수 있게 옮겨 둔다)
  *   DAY     / <YYYY-MM-DD>  하루치 미션 기록 (KST)
- *   META    / sync | settings | login
- * 단어장·Writing의 원본은 여전히 Notion이다. 여기는 웹이 전체를 한 번에 읽기 위한 사본이고,
- * 웹에서 바꾼 것은 Notion에 먼저 쓰고 사본을 같이 고친다 (다음 동기화가 어차피 Notion 기준으로 맞춘다).
+ *   META    / settings | login | sync(마지막 Notion 가져오기 기록)
+ * 웹(WebFn)·앱·Telegram(VocabFn·WritingFn·Feedback)이 모두 여기에 읽고 쓴다. Notion에는 쓰지 않는다.
+ * id는 하이픈 없는 32자 hex — Notion에서 옮겨 온 행은 옛 page id 그대로라 필드 이름이 `pageId`다
+ * (Telegram 버튼 callback_data에 이 id가 들어가므로 형식을 바꾸지 말 것).
  */
 
 const region = process.env.AWS_REGION ?? DEFAULTS.BEDROCK_REGION;
@@ -55,22 +57,115 @@ async function queryPartition<T>(table: string, pk: string, fromSk?: string): Pr
   return items;
 }
 
-// ---- 미러 (단어장 · Writing) ----
+// ---- 단어장 · Writing (원본) ----
+
+export type EntryKind = 'VOCAB' | 'WRITING';
+export type VocabFields = Partial<Omit<VocabEntry, 'pageId' | 'createdDate'>>;
+export type WritingFields = Partial<Omit<WritingEntry, 'pageId' | 'createdDate'>>;
+
+/** 새 행의 id — 옛 Notion page id와 같은 모양(32자 hex). */
+export const newEntryId = (): string => randomUUID().replace(/-/g, '');
 
 export const listVocab = (table: string) => queryPartition<VocabEntry>(table, 'VOCAB');
 export const listWriting = (table: string) => queryPartition<WritingEntry>(table, 'WRITING');
 
-export async function getMirrorEntry<T>(table: string, kind: MirrorKind, pageId: string): Promise<T | undefined> {
-  const res = await doc.send(new GetCommand({ TableName: table, Key: { pk: kind, sk: pageId } }));
+export async function getEntry<T>(table: string, kind: EntryKind, id: string): Promise<T | undefined> {
+  const res = await doc.send(new GetCommand({ TableName: table, Key: { pk: kind, sk: id } }));
   return res.Item ? strip<T>(res.Item) : undefined;
 }
 
-export async function putMirrorEntry(table: string, kind: MirrorKind, entry: VocabEntry | WritingEntry): Promise<void> {
-  await doc.send(new PutCommand({ TableName: table, Item: { ...entry, pk: kind, sk: entry.pageId } }));
+/** 새 행 저장. 같은 id가 이미 있으면 실패한다 (덮어쓰지 않는다). */
+export async function createEntry<T extends VocabEntry | WritingEntry>(table: string, kind: EntryKind, entry: T): Promise<T> {
+  await doc.send(
+    new PutCommand({ TableName: table, Item: { ...entry, pk: kind, sk: entry.pageId }, ConditionExpression: 'attribute_not_exists(pk)' })
+  );
+  return entry;
 }
 
-export async function deleteMirrorEntry(table: string, kind: MirrorKind, pageId: string): Promise<void> {
-  await doc.send(new DeleteCommand({ TableName: table, Key: { pk: kind, sk: pageId } }));
+/**
+ * 부분 갱신식. 값이 있는 키는 SET, undefined인 키는 REMOVE. 키(pk·sk·pageId)는 바꾸지 않는다. 바꿀 게 없으면 undefined. 순수함수.
+ */
+export function buildUpdateExpression(fields: Record<string, unknown>):
+  | { UpdateExpression: string; ExpressionAttributeNames: Record<string, string>; ExpressionAttributeValues?: Record<string, unknown> }
+  | undefined {
+  const sets: string[] = [];
+  const removes: string[] = [];
+  const names: Record<string, string> = {};
+  const values: Record<string, unknown> = {};
+  Object.entries(fields).forEach(([key, value], i) => {
+    if (key === 'pk' || key === 'sk' || key === 'pageId') return;
+    names[`#f${i}`] = key;
+    if (value === undefined) removes.push(`#f${i}`);
+    else {
+      sets.push(`#f${i} = :v${i}`);
+      values[`:v${i}`] = value;
+    }
+  });
+  if (sets.length === 0 && removes.length === 0) return undefined;
+  return {
+    UpdateExpression: [sets.length ? `SET ${sets.join(', ')}` : '', removes.length ? `REMOVE ${removes.join(', ')}` : ''].filter(Boolean).join(' '),
+    ExpressionAttributeNames: names,
+    ...(sets.length ? { ExpressionAttributeValues: values } : {}),
+  };
+}
+
+/**
+ * 준 칸만 고친다 (값이 undefined인 키는 그 칸을 지운다). 다른 칸은 건드리지 않으므로
+ * Telegram 버튼과 웹·앱이 같은 행을 거의 동시에 고쳐도 서로의 칸을 덮지 않는다. 없는 행이면 undefined.
+ */
+export async function updateEntry<T extends VocabEntry | WritingEntry>(
+  table: string,
+  kind: EntryKind,
+  id: string,
+  fields: Partial<Omit<T, 'pageId'>>
+): Promise<T | undefined> {
+  const expr = buildUpdateExpression(fields);
+  if (!expr) return getEntry<T>(table, kind, id);
+  try {
+    const res = await doc.send(
+      new UpdateCommand({
+        TableName: table,
+        Key: { pk: kind, sk: id },
+        ...expr,
+        ConditionExpression: 'attribute_exists(pk)',
+        ReturnValues: 'ALL_NEW',
+      })
+    );
+    return res.Attributes ? strip<T>(res.Attributes) : undefined;
+  } catch (err) {
+    if ((err as { name?: string }).name === 'ConditionalCheckFailedException') return undefined;
+    throw err;
+  }
+}
+
+/** 삭제 = TRASH 파티션으로 옮긴다 (실수로 지운 것을 운영에서 되살릴 수 있게). 없는 행이면 false. */
+export async function trashEntry(table: string, kind: EntryKind, id: string): Promise<boolean> {
+  const res = await doc.send(new GetCommand({ TableName: table, Key: { pk: kind, sk: id } }));
+  if (!res.Item) return false;
+  await doc.send(
+    new PutCommand({ TableName: table, Item: { ...res.Item, pk: 'TRASH', sk: `${kind}#${id}`, deletedAt: new Date().toISOString() } })
+  );
+  await doc.send(new DeleteCommand({ TableName: table, Key: { pk: kind, sk: id } }));
+  return true;
+}
+
+/** 같은 표현(dedup 키)이 이미 있는지. Notion에 직접 적었던 옛 행은 키가 비어 있을 수 있어 표현에서 다시 계산한다. */
+export async function findVocabByKey(table: string, key: string): Promise<VocabEntry | undefined> {
+  if (!key) return undefined;
+  return (await listVocab(table)).find((e) => (e.key ?? normalizeVocabKey(e.text)) === key);
+}
+
+export async function createVocab(table: string, fields: VocabFields & { text: string }, today: string): Promise<VocabEntry> {
+  return createEntry<VocabEntry>(table, 'VOCAB', { tags: [], box: 0, missCount: 0, ...fields, pageId: newEntryId(), createdDate: today });
+}
+
+export async function createWriting(table: string, fields: WritingFields & { text: string }, today: string): Promise<WritingEntry> {
+  return createEntry<WritingEntry>(table, 'WRITING', { quizCount: 0, ...fields, pageId: newEntryId(), createdDate: today });
+}
+
+/** 여러 행을 한꺼번에 넣는다 (Notion 가져오기 스크립트용). 같은 id가 있으면 덮어쓴다 — 호출하는 쪽이 없는 행만 골라 줄 것. */
+export async function putEntries(table: string, kind: EntryKind, entries: (VocabEntry | WritingEntry)[]): Promise<void> {
+  await batchWrite(table, entries.map((e) => ({ PutRequest: { Item: { ...e, pk: kind, sk: e.pageId } } })));
 }
 
 async function batchWrite(table: string, requests: Record<string, unknown>[]): Promise<void> {
@@ -85,50 +180,11 @@ async function batchWrite(table: string, requests: Record<string, unknown>[]): P
   }
 }
 
-async function applyDiff<T extends VocabEntry | WritingEntry>(table: string, kind: MirrorKind, current: T[], fresh: T[]) {
-  const { puts, deletes } = diffMirror(current, fresh);
-  await batchWrite(table, [
-    ...puts.map((e) => ({ PutRequest: { Item: { ...e, pk: kind, sk: e.pageId } } })),
-    ...deletes.map((pageId) => ({ DeleteRequest: { Key: { pk: kind, sk: pageId } } })),
-  ]);
-  return { total: fresh.length, changed: puts.length, removed: deletes.length };
-}
-
-/** Notion DB 한 개에서 받아 올 최대 행 수 (100행당 요청 1번). */
-const SYNC_ROW_LIMIT = 5000;
-const BY_CREATED = [{ timestamp: 'created_time', direction: 'ascending' }];
-
+/** 마지막 Notion 가져오기 기록 (META/sync). 전환 뒤에는 스크립트가 남기는 참고용일 뿐이다. */
 export interface SyncResult {
   at: string;
   vocab?: { total: number; changed: number; removed: number };
   writing?: { total: number; changed: number; removed: number };
-}
-
-/** Notion 두 DB를 통째로 읽어 미러를 맞춘다. 바뀐 행만 쓴다. DB id가 비어 있으면 그쪽은 건너뛴다. */
-export async function syncFromNotion(
-  table: string,
-  notionToken: string,
-  dbs: { vocab: string; writing: string }
-): Promise<SyncResult> {
-  const result: SyncResult = { at: new Date().toISOString() };
-  // 제목이 빈 행(Notion에서 만들다 만 것)은 미러에 넣지 않는다
-  const named = <T extends { text: string }>(rows: T[]) => rows.filter((r) => r.text.trim() !== '');
-  if (dbs.vocab) {
-    const [fresh, current] = await Promise.all([
-      queryDatabase(notionToken, dbs.vocab, undefined, BY_CREATED, SYNC_ROW_LIMIT, parseVocabPage),
-      listVocab(table),
-    ]);
-    result.vocab = await applyDiff(table, 'VOCAB', current, named(fresh));
-  }
-  if (dbs.writing) {
-    const [fresh, current] = await Promise.all([
-      queryDatabase(notionToken, dbs.writing, undefined, BY_CREATED, SYNC_ROW_LIMIT, parseWritingPage),
-      listWriting(table),
-    ]);
-    result.writing = await applyDiff(table, 'WRITING', current, named(fresh));
-  }
-  await putMeta(table, 'sync', result);
-  return result;
 }
 
 // ---- 하루 기록 ----

@@ -334,7 +334,7 @@ export function formatReviewHeader(count: number, remaining: number): string {
 /** 복습 퀴즈 1건 — 표현만 보이고 뜻은 스포일러로 가린다. 순수함수. */
 export function formatReviewItem(entry: VocabEntry, index: number, total: number): string {
   const miss = entry.missCount > 0 ? ` · ❗헷갈림 ${entry.missCount}회` : '';
-  const answer = vocabDetailLines(entry).join('\n') || '(뜻 없음 — Notion에서 채워 주세요)';
+  const answer = vocabDetailLines(entry).join('\n') || '(뜻 없음)';
   return [
     `🧠 ${index + 1}/${total} · 📦 박스 ${entry.box}${miss}`,
     vocabHeadline(entry),

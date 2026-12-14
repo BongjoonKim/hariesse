@@ -1,24 +1,23 @@
-import { getConfig, getNotionToken, getWebPassword, type AppConfig } from '../../lib/config';
+import { getConfig, getWebPassword, type AppConfig } from '../../lib/config';
 import { ENV } from '../../lib/constants';
 import { getLearningProgress } from '../../lib/dynamo';
 import { enrichWriting, reviewSentence } from '../../lib/bedrock';
 import { captureExpression } from '../../lib/vocab-capture';
-import { getVocabPage, updateVocabPage, archiveVocabPage, type VocabFields } from '../../lib/notion-vocab';
-import { createWritingPage, updateWritingPage, type WritingFields } from '../../lib/notion-writing';
 import {
   listVocab,
   listWriting,
-  getMirrorEntry,
-  putMirrorEntry,
-  deleteMirrorEntry,
-  syncFromNotion,
+  getEntry,
+  updateEntry,
+  trashEntry,
+  createWriting,
   getDay,
   putDay,
   listDaysSince,
   getMeta,
   putMeta,
   listDeliveredSince,
-  type SyncResult,
+  type VocabFields,
+  type WritingFields,
 } from '../../lib/study-store';
 import {
   kstDate,
@@ -68,8 +67,8 @@ import type { VocabEntry, WritingEntry } from '../../lib/types';
  * 웹 API Lambda — CloudFront `/api/*` 뒤의 Function URL.
  * - 인증: 비밀번호 1개(Secrets `web-password`) → 서명된 세션 쿠키. `/api/login` 말고는 전부 세션이 있어야 한다.
  *   앱(iOS)은 `client: "app"`으로 로그인해 같은 토큰을 본문으로 받고 `Authorization: Bearer`(또는 `x-hariesse-token`)로 보낸다.
- * - 읽기는 DynamoDB 미러(학습 테이블)에서, 쓰기는 Notion(원본)에 먼저 쓰고 미러를 같이 고친다.
- * - EventBridge(30분마다) 또는 `{"type":"sync"}`로 호출되면 Notion → 미러 동기화만 한다.
+ * - 단어장·Writing 문장의 원본은 학습 테이블(DynamoDB)이다. 여기서 읽고 여기에 쓴다 — Notion에는 쓰지 않는다
+ *   (2026-12-14 전환. Telegram의 VocabFn·WritingFn·Feedback도 같은 테이블을 쓴다).
  * - 변경 요청(POST)은 `x-hariesse` 헤더가 있어야 한다 — 다른 사이트의 폼 전송으로는 붙일 수 없는 헤더(CSRF 방지).
  */
 
@@ -111,13 +110,16 @@ const HISTORY_DAYS = 126;
 const REVIEW_MAX_CHARS = 600;
 const REVIEW_DAILY_CAP = 150;
 
-export const handler = async (event: UrlEvent = {}): Promise<UrlResponse | SyncResult> => {
+export const handler = async (event: UrlEvent = {}): Promise<UrlResponse> => {
   const cfg = await getConfig();
   const table = process.env[ENV.STUDY_TABLE];
   if (!table) throw new Error(`Missing required env var: ${ENV.STUDY_TABLE}`);
 
-  // 스케줄·수동 호출 = 동기화
-  if (!event.requestContext?.http) return sync(cfg, table);
+  // 예전엔 스케줄·수동 호출이 Notion → 사본 동기화였다. 이제 DB가 원본이라 동기화는 없다 (돌리면 DB를 옛 Notion 내용으로 덮는다).
+  if (!event.requestContext?.http) {
+    console.warn('web: HTTP가 아닌 호출은 무시한다 (Notion 동기화는 없어졌다)');
+    return json(400, { error: 'HTTP 요청만 받아요' });
+  }
 
   const method = event.requestContext.http.method;
   const path = (event.rawPath ?? '').replace(/\/+$/, '');
@@ -146,9 +148,6 @@ export const handler = async (event: UrlEvent = {}): Promise<UrlResponse | SyncR
         return json(200, await library(table));
       case 'GET /api/tech':
         return json(200, await tech(cfg));
-      case 'POST /api/sync':
-        await sync(cfg, table);
-        return json(200, { today: await today(cfg, table), library: await library(table) });
       case 'POST /api/vocab/review':
         return json(200, await reviewVocab(cfg, table, body));
       case 'POST /api/vocab/update':
@@ -217,17 +216,6 @@ function issueSession(password: string, now: number, forApp: boolean): UrlRespon
   return json(200, { ok: true }, [sessionCookie(token, Math.floor(SESSION_TTL_MS / 1000))]);
 }
 
-// ---------------------------------------------------------------- 동기화
-
-async function sync(cfg: AppConfig, table: string): Promise<SyncResult> {
-  const result = await syncFromNotion(table, await getNotionToken(), {
-    vocab: cfg.vocabNotionDatabaseId,
-    writing: cfg.writingNotionDatabaseId,
-  });
-  console.log(`web sync: ${JSON.stringify(result)}`);
-  return result;
-}
-
 // ---------------------------------------------------------------- 오늘의 미션
 
 async function loadSettings(table: string): Promise<MissionSettings> {
@@ -236,12 +224,11 @@ async function loadSettings(table: string): Promise<MissionSettings> {
 
 async function today(_cfg: AppConfig, table: string): Promise<TodayPayload> {
   const date = kstDate();
-  const [vocab, writing, day, settings, syncMeta, days] = await Promise.all([
+  const [vocab, writing, day, settings, days] = await Promise.all([
     listVocab(table),
     listWriting(table),
     getDay(table, date),
     loadSettings(table),
-    getMeta<SyncResult>(table, 'sync'),
     listDaysSince(table, '2000-01-01'),
   ]);
 
@@ -278,7 +265,6 @@ async function today(_cfg: AppConfig, table: string): Promise<TodayPayload> {
     dueIds: due.map((e) => e.pageId),
     quizIds: quizAll.filter((e) => !attempted.has(e.pageId)).map((e) => e.pageId),
     techIds: day.techIds,
-    syncedAt: syncMeta?.at,
   };
 }
 
@@ -319,23 +305,15 @@ async function reviewVocab(cfg: AppConfig, table: string, body: Body) {
   const pageId = pageIdOf(body);
   const result = body.result;
   if (result !== 'know' && result !== 'forgot') throw new HttpError(400, 'result는 know 또는 forgot');
-  const notionToken = await getNotionToken();
-  // 박스·마지막 복습은 Telegram에서도 바뀌므로 Notion의 지금 값을 기준으로 한다
-  const entry = await getVocabPage(notionToken, pageId);
-  if (!entry) {
-    await deleteMirrorEntry(table, 'VOCAB', pageId);
-    throw new HttpError(404, '삭제된 표현이에요');
-  }
+  const entry = await getEntry<VocabEntry>(table, 'VOCAB', pageId);
+  if (!entry) throw new HttpError(404, '삭제된 표현이에요');
   const date = kstDate();
   const due = entry.status !== 'mastered' && entry.nextReview !== undefined && entry.nextReview <= date;
   if (!due && result === 'know') {
-    await putMirrorEntry(table, 'VOCAB', entry);
     return { entry, changed: false, ack: '연습으로만 봤어요 (복습 일정은 그대로)', today: await today(cfg, table) };
   }
   const r = applyReview(entry, result as ReviewResult, date);
-  const merged: VocabEntry = { ...entry, ...r.fields };
-  if (r.changed) await updateVocabPage(notionToken, pageId, r.fields);
-  await putMirrorEntry(table, 'VOCAB', merged);
+  const merged = (r.changed ? await updateEntry<VocabEntry>(table, 'VOCAB', pageId, r.fields) : undefined) ?? { ...entry, ...r.fields };
   return { entry: merged, changed: r.changed, ack: r.ack, today: await today(cfg, table) };
 }
 
@@ -353,7 +331,7 @@ function pickText<K extends string>(src: Body, keys: readonly K[]): Partial<Reco
 
 async function updateVocab(cfg: AppConfig, table: string, body: Body) {
   const pageId = pageIdOf(body);
-  const entry = await getMirrorEntry<VocabEntry>(table, 'VOCAB', pageId);
+  const entry = await getEntry<VocabEntry>(table, 'VOCAB', pageId);
   if (!entry) throw new HttpError(404, '없는 표현이에요');
   const date = kstDate();
   const src = (body.fields && typeof body.fields === 'object' ? body.fields : {}) as Body;
@@ -375,17 +353,15 @@ async function updateVocab(cfg: AppConfig, table: string, body: Body) {
   } else if (body.action !== undefined) throw new HttpError(400, '모르는 action');
   if (Object.keys(fields).length === 0) throw new HttpError(400, '바꿀 내용이 없어요');
 
-  await updateVocabPage(await getNotionToken(), pageId, fields);
-  const merged: VocabEntry = { ...entry, ...fields };
-  await putMirrorEntry(table, 'VOCAB', merged);
+  const merged = await updateEntry<VocabEntry>(table, 'VOCAB', pageId, fields);
+  if (!merged) throw new HttpError(404, '없는 표현이에요');
   return { entry: merged, today: await today(cfg, table) };
 }
 
 async function deleteVocab(cfg: AppConfig, table: string, body: Body) {
   const pageId = pageIdOf(body);
-  // Notion 휴지통으로 이동 (30일 안에 Notion에서 복구 가능)
-  await archiveVocabPage(await getNotionToken(), pageId);
-  await deleteMirrorEntry(table, 'VOCAB', pageId);
+  // 바로 지우지 않고 TRASH 파티션으로 옮긴다 (운영에서 되살릴 수 있다)
+  await trashEntry(table, 'VOCAB', pageId);
   return { ok: true, today: await today(cfg, table) };
 }
 
@@ -393,15 +369,13 @@ async function deleteVocab(cfg: AppConfig, table: string, body: Body) {
 
 async function attemptWriting(cfg: AppConfig, table: string, body: Body) {
   const pageId = pageIdOf(body);
-  const entry = await getMirrorEntry<WritingEntry>(table, 'WRITING', pageId);
+  const entry = await getEntry<WritingEntry>(table, 'WRITING', pageId);
   if (!entry) throw new HttpError(404, '없는 문장이에요');
   const answer = typeof body.answer === 'string' ? body.answer : '';
   const date = kstDate();
   // 출제 기록은 Telegram 출제와 같은 칸을 쓴다 — 웹에서 써 본 문장은 Telegram에서도 뒤로 밀린다
   const sent = applyQuizSent(entry, date);
-  await updateWritingPage(await getNotionToken(), pageId, sent);
-  const merged: WritingEntry = { ...entry, ...sent };
-  await putMirrorEntry(table, 'WRITING', merged);
+  const merged = (await updateEntry<WritingEntry>(table, 'WRITING', pageId, sent)) ?? { ...entry, ...sent };
 
   const day = await getDay(table, date);
   if (!day.writingIds.includes(pageId)) await putDay(table, { ...day, writingIds: [...day.writingIds, pageId] });
@@ -414,7 +388,7 @@ async function attemptWriting(cfg: AppConfig, table: string, body: Body) {
 
 async function updateWriting(cfg: AppConfig, table: string, body: Body) {
   const pageId = pageIdOf(body);
-  const entry = await getMirrorEntry<WritingEntry>(table, 'WRITING', pageId);
+  const entry = await getEntry<WritingEntry>(table, 'WRITING', pageId);
   if (!entry) throw new HttpError(404, '없는 문장이에요');
   const src = (body.fields && typeof body.fields === 'object' ? body.fields : {}) as Body;
   const fields: WritingFields = pickText(src, ['korean', 'note', 'source'] as const);
@@ -427,9 +401,8 @@ async function updateWriting(cfg: AppConfig, table: string, body: Body) {
   else if (body.action !== undefined) throw new HttpError(400, '모르는 action');
   if (Object.keys(fields).length === 0) throw new HttpError(400, '바꿀 내용이 없어요');
 
-  await updateWritingPage(await getNotionToken(), pageId, fields);
-  const merged: WritingEntry = { ...entry, ...fields };
-  await putMirrorEntry(table, 'WRITING', merged);
+  const merged = await updateEntry<WritingEntry>(table, 'WRITING', pageId, fields);
+  if (!merged) throw new HttpError(404, '없는 문장이에요');
   return { entry: merged, today: await today(cfg, table) };
 }
 
@@ -451,7 +424,7 @@ async function review(cfg: AppConfig, table: string, body: Body): Promise<Review
   let korean = optionalText(body.korean, REVIEW_MAX_CHARS);
   let reference: string | undefined;
   if (body.pageId !== undefined) {
-    const entry = await getMirrorEntry<WritingEntry>(table, 'WRITING', pageIdOf(body));
+    const entry = await getEntry<WritingEntry>(table, 'WRITING', pageIdOf(body));
     if (!entry) throw new HttpError(404, '없는 문장이에요');
     korean = korean ?? entry.korean;
     reference = entry.text;
@@ -476,10 +449,6 @@ async function add(cfg: AppConfig, table: string, body: Body) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length === 0) throw new HttpError(400, '등록할 내용을 적어 주세요');
   if (lines.length > ADD_MAX_LINES) throw new HttpError(400, `한 번에 ${ADD_MAX_LINES}줄까지 등록할 수 있어요`);
-  const databaseId = target === 'writing' ? cfg.writingNotionDatabaseId : cfg.vocabNotionDatabaseId;
-  if (!databaseId) throw new HttpError(400, 'Notion DB가 아직 설정되지 않았어요');
-
-  const notionToken = await getNotionToken();
   const date = kstDate();
   const outcomes: AddOutcome[] = [];
   const known = target === 'writing' ? await listWriting(table) : [];
@@ -495,22 +464,15 @@ async function add(cfg: AppConfig, table: string, body: Body) {
       if (target === 'vocab') {
         const [input] = parseVocabMessage(line);
         if (!input) continue;
-        const out = await captureExpression(
-          { modelId: cfg.bedrockModelId, region: cfg.bedrockRegion, notionToken, databaseId },
-          input,
-          date,
-          'web'
-        );
-        await putMirrorEntry(table, 'VOCAB', out.entry);
+        const out = await captureExpression({ modelId: cfg.bedrockModelId, region: cfg.bedrockRegion, table }, input, date, 'web');
         outcomes.push({ input: line, ok: true, repeated: out.repeated, note: out.spelling, vocab: out.entry });
       } else {
-        const entry = await addWriting(cfg, notionToken, databaseId, line, source, date, known);
+        const entry = await addWriting(cfg, table, line, source, date, known);
         if (!entry) {
           outcomes.push({ input: line, ok: true, repeated: true });
           continue;
         }
         known.push(entry);
-        await putMirrorEntry(table, 'WRITING', entry);
         outcomes.push({ input: line, ok: true, note: entry.text !== line ? `✏️ ${entry.text}` : undefined, writing: entry });
       }
     } catch (err) {
@@ -521,11 +483,10 @@ async function add(cfg: AppConfig, table: string, body: Body) {
   return { outcomes, today: await today(cfg, table) };
 }
 
-/** Writing 문장 1건 저장. 이미 있는 문장이면 undefined. 채우기에 실패하면 '새로 추가'로 두고 다음 12:00 실행이 채운다. */
+/** Writing 문장 1건 저장. 이미 있는 문장이면 undefined. 채우기에 실패하면 '새로 추가'로 두고 다음 12:00 실행(WritingFn)이 채운다. */
 async function addWriting(
   cfg: AppConfig,
-  notionToken: string,
-  databaseId: string,
+  table: string,
   text: string,
   source: string,
   date: string,
@@ -534,7 +495,7 @@ async function addWriting(
   const isKnown = (key: string) => known.some((e) => (e.key ?? normalizeWritingKey(e.text)) === key);
   if (isKnown(normalizeWritingKey(text))) return undefined;
 
-  let fields: WritingFields = { text, key: normalizeWritingKey(text), status: 'new', quizCount: 0, source };
+  let fields: WritingFields & { text: string } = { text, key: normalizeWritingKey(text), status: 'new', quizCount: 0, source };
   try {
     const e = await enrichWriting(cfg.bedrockModelId, cfg.bedrockRegion, text);
     const update = applyWritingEnrichment({ text, quizCount: 0 }, e);
@@ -543,8 +504,7 @@ async function addWriting(
   } catch (err) {
     console.warn(`writing enrich 실패 "${text}": ${(err as Error).message}`);
   }
-  const pageId = await createWritingPage(notionToken, databaseId, fields);
-  return { pageId, quizCount: 0, createdDate: date, ...fields, text: fields.text! };
+  return createWriting(table, fields, date);
 }
 
 // ---------------------------------------------------------------- 체크인 (기술 글 · 독서)

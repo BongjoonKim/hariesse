@@ -1,5 +1,5 @@
 /**
- * WebFn 핸들러 — 인증·CSRF·라우팅과 미션 계산이 실제로 이어지는지. AWS·Notion·Bedrock은 전부 가짜.
+ * WebFn 핸들러 — 인증·CSRF·라우팅과 미션 계산이 실제로 이어지는지. AWS(학습 테이블)·Bedrock은 전부 가짜.
  */
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 import type { DayRecord } from '../src/domain/missions';
@@ -18,7 +18,7 @@ const db = {
   days: new Map<string, DayRecord>(),
   meta: new Map<string, unknown>(),
 };
-const notion = { vocabUpdates: [] as unknown[], writingUpdates: [] as unknown[], archived: [] as string[] };
+const store = { updates: [] as { kind: string; pageId: string; fields: unknown }[], trashed: [] as string[] };
 
 jest.mock('../src/lib/config', () => ({
   getConfig: async () => ({
@@ -29,7 +29,6 @@ jest.mock('../src/lib/config', () => ({
     vocabNotionDatabaseId: 'vdb',
     writingNotionDatabaseId: 'wdb',
   }),
-  getNotionToken: async () => 'notion-token',
   getWebPassword: async () => PASSWORD,
 }));
 jest.mock('../src/lib/dynamo', () => ({ getLearningProgress: async () => undefined }));
@@ -42,33 +41,36 @@ jest.mock('../src/lib/bedrock', () => ({
   },
 }));
 jest.mock('../src/lib/vocab-capture', () => ({
-  captureExpression: async (_d: unknown, input: { text: string }, today: string) => ({
-    entry: { pageId: 'f'.repeat(32), text: input.text, meaning: '뜻', tags: [], box: 0, missCount: 0, createdDate: today, status: 'learning' },
-    repeated: false,
-  }),
-}));
-jest.mock('../src/lib/notion-vocab', () => ({
-  getVocabPage: async (_t: string, pageId: string) => db.vocab.find((e) => e.pageId === pageId),
-  updateVocabPage: async (_t: string, pageId: string, fields: unknown) => void notion.vocabUpdates.push({ pageId, fields }),
-  archiveVocabPage: async (_t: string, pageId: string) => void notion.archived.push(pageId),
-}));
-jest.mock('../src/lib/notion-writing', () => ({
-  createWritingPage: async () => 'e'.repeat(32),
-  updateWritingPage: async (_t: string, pageId: string, fields: unknown) => void notion.writingUpdates.push({ pageId, fields }),
+  captureExpression: async (_d: unknown, input: { text: string }, today: string) => {
+    const entry = { pageId: 'f'.repeat(32), text: input.text, meaning: '뜻', tags: [], box: 0, missCount: 0, createdDate: today, status: 'learning' as const };
+    db.vocab.push(entry);
+    return { entry, repeated: false };
+  },
 }));
 jest.mock('../src/lib/study-store', () => {
-  const put = <T extends { pageId: string }>(list: T[], e: T) => {
-    const i = list.findIndex((x) => x.pageId === e.pageId);
-    if (i === -1) list.push(e);
-    else list[i] = e;
-  };
+  const listOf = (kind: string): { pageId: string }[] => (kind === 'VOCAB' ? db.vocab : db.writing);
   return {
     listVocab: async () => [...db.vocab],
     listWriting: async () => [...db.writing],
-    getMirrorEntry: async (_t: string, kind: string, pageId: string) => (kind === 'VOCAB' ? db.vocab : db.writing).find((e) => e.pageId === pageId),
-    putMirrorEntry: async (_t: string, kind: string, e: VocabEntry & WritingEntry) => put<{ pageId: string }>(kind === 'VOCAB' ? db.vocab : db.writing, e),
-    deleteMirrorEntry: async (_t: string, _k: string, pageId: string) => void (db.vocab = db.vocab.filter((e) => e.pageId !== pageId)),
-    syncFromNotion: async () => ({ at: 'now' }),
+    getEntry: async (_t: string, kind: string, pageId: string) => listOf(kind).find((e) => e.pageId === pageId),
+    updateEntry: async (_t: string, kind: string, pageId: string, fields: Record<string, unknown>) => {
+      const list = listOf(kind);
+      const i = list.findIndex((e) => e.pageId === pageId);
+      if (i === -1) return undefined;
+      store.updates.push({ kind, pageId, fields });
+      list[i] = { ...list[i], ...fields };
+      return list[i];
+    },
+    trashEntry: async (_t: string, _k: string, pageId: string) => {
+      store.trashed.push(pageId);
+      db.vocab = db.vocab.filter((e) => e.pageId !== pageId);
+      return true;
+    },
+    createWriting: async (_t: string, fields: Partial<WritingEntry> & { text: string }, today: string) => {
+      const entry: WritingEntry = { quizCount: 0, ...fields, pageId: 'e'.repeat(32), createdDate: today };
+      db.writing.push(entry);
+      return entry;
+    },
     getDay: async (_t: string, date: string) => db.days.get(date) ?? { date, writingIds: [], techIds: [] },
     putDay: async (_t: string, day: DayRecord) => void db.days.set(day.date, day),
     listDaysSince: async () => [...db.days.values()],
@@ -116,9 +118,8 @@ beforeEach(() => {
   db.writing = [sentence(1), sentence(2)];
   db.days.clear();
   db.meta.clear();
-  notion.vocabUpdates = [];
-  notion.writingUpdates = [];
-  notion.archived = [];
+  store.updates = [];
+  store.trashed = [];
   reviewCalls.length = 0;
 });
 
@@ -171,12 +172,12 @@ describe('오늘의 미션', () => {
     expect(data.history[125].date).toBe(TODAY);
   });
 
-  it('복습 답 → Notion 갱신 + 미션 진행', async () => {
+  it('복습 답 → 학습 테이블 갱신 + 미션 진행', async () => {
     const cookie = await loginCookie();
     const res = await call('POST', '/api/vocab/review', { pageId: id(1), result: 'know' }, { cookie });
     expect(res.status).toBe(200);
     expect(res.data.entry).toMatchObject({ box: 2, lastReviewed: TODAY, nextReview: addDays(TODAY, 3) });
-    expect(notion.vocabUpdates).toHaveLength(1);
+    expect(store.updates).toHaveLength(1);
     expect(res.data.today.dueIds).toEqual([id(2)]);
     expect(res.data.today.missions[0]).toMatchObject({ id: 'vocab', goal: 2, done: 1 });
   });
@@ -185,7 +186,7 @@ describe('오늘의 미션', () => {
     const cookie = await loginCookie();
     const know = await call('POST', '/api/vocab/review', { pageId: id(3), result: 'know' }, { cookie });
     expect(know.data.changed).toBe(false);
-    expect(notion.vocabUpdates).toHaveLength(0);
+    expect(store.updates).toHaveLength(0);
     const forgot = await call('POST', '/api/vocab/review', { pageId: id(3), result: 'forgot' }, { cookie });
     expect(forgot.data.entry).toMatchObject({ box: 1, missCount: 1, nextReview: addDays(TODAY, 1) });
   });
@@ -240,7 +241,7 @@ describe('등록 · 수정', () => {
     const cookie = await loginCookie();
     const res = await call('POST', '/api/vocab/update', { pageId: id(1), fields: { meaning: ' 새 뜻 ', note: '' } }, { cookie });
     expect(res.data.entry).toMatchObject({ meaning: '새 뜻', text: 'word1' });
-    expect(notion.vocabUpdates[0]).toEqual({ pageId: id(1), fields: { meaning: '새 뜻', note: undefined } });
+    expect(store.updates[0]).toEqual({ kind: 'VOCAB', pageId: id(1), fields: { meaning: '새 뜻', note: undefined } });
     expect((await call('POST', '/api/vocab/update', { pageId: id(1), fields: { text: 'Word2' } }, { cookie })).status).toBe(409);
   });
 
@@ -250,14 +251,20 @@ describe('등록 · 수정', () => {
     expect(res.data.entry.status).toBe('mastered');
     expect(res.data.today.dueIds).toEqual([id(2)]);
     await call('POST', '/api/vocab/delete', { pageId: id(2) }, { cookie });
-    expect(notion.archived).toEqual([id(2)]);
+    expect(store.trashed).toEqual([id(2)]);
     expect(db.vocab.map((e) => e.pageId)).not.toContain(id(2));
   });
 });
 
 describe('동기화 호출', () => {
-  it('HTTP가 아닌 이벤트(스케줄)는 동기화만 한다', async () => {
-    expect(await handler({ type: 'sync' })).toEqual({ at: 'now' });
+  it('HTTP가 아닌 이벤트(옛 동기화 스케줄)는 아무것도 바꾸지 않고 거절한다', async () => {
+    const res = (await handler({ type: 'sync' })) as Res;
+    expect(res.statusCode).toBe(400);
+    expect(store.updates).toHaveLength(0);
+  });
+
+  it('/api/sync 는 없어졌다', async () => {
+    expect((await call('POST', '/api/sync', {}, { cookie: await loginCookie() })).status).toBe(404);
   });
 });
 
