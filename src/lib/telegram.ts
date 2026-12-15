@@ -1,9 +1,7 @@
 import { encodeCallback } from '../domain/feedback';
 import { AREA_LABEL } from '../domain/curriculum';
 import { encodeLessonCallback, type LessonPlan } from '../domain/learning';
-import { encodeVocabCallback, shortDate, KIND_LABEL } from '../domain/vocab';
-import type { Article, Category, LessonContent, SourceType, VocabEntry, WritingEntry } from './types';
-import { isWritingRetryDue } from '../domain/writing';
+import type { Article, Category, LessonContent, SourceType } from './types';
 
 const CATEGORY_LABEL: Record<Category, string> = {
   travel: '여행',
@@ -262,124 +260,15 @@ export async function sendLesson(
   }
 }
 
-// ---------------------------------------------------------------- TOEFL 단어장
-
-export function buildVocabSavedKeyboard(pageId: string): InlineKeyboard {
-  return { inline_keyboard: [[{ text: '🗑 삭제', callback_data: encodeVocabCallback('delete', pageId) }]] };
-}
-
-export function buildReviewKeyboard(pageId: string): InlineKeyboard {
-  return {
-    inline_keyboard: [
-      [
-        { text: '✅ 알아요', callback_data: encodeVocabCallback('know', pageId) },
-        { text: '❌ 몰라요', callback_data: encodeVocabCallback('forgot', pageId) },
-      ],
-    ],
-  };
-}
-
-function vocabHeadline(entry: VocabEntry): string {
-  const meta = [entry.pronunciation, entry.pos].filter(Boolean).map((s) => escapeHtml(s!));
-  return `<b>${escapeHtml(clip(entry.text, 500))}</b>${meta.length ? `  ${meta.join(' · ')}` : ''}`;
-}
-
-/** 뜻·예문·동의어·메모 줄 (카드와 복습 정답에서 같이 쓴다). */
-function vocabDetailLines(entry: VocabEntry): string[] {
-  const isSentence = entry.kind === 'sentence';
-  const lines: string[] = [];
-  if (entry.meaning) lines.push(`${isSentence ? '번역' : '뜻'}: ${escapeHtml(clip(entry.meaning, 600))}`);
-  if (entry.example) lines.push(`예문: ${escapeHtml(clip(entry.example, 600))}`);
-  if (entry.synonyms) lines.push(`동의어: ${escapeHtml(clip(entry.synonyms, 200))}`);
-  if (entry.note) lines.push(`💡 ${escapeHtml(clip(entry.note, 600))}`);
-  return lines;
-}
-
-/**
- * 저장 확인 카드. repeated = 이미 있던 표현을 또 보냄, corrected = 수정 요청을 반영함, appended = 표현 뒤에 절을 이어 붙임,
- * spelling = 철자를 고쳐 저장했다는 안내 한 줄("✏️ 철자 교정: winds → wines" — 전송 시점 안내일 뿐 Notion엔 없다). 순수함수.
- */
-export function formatVocabCard(
-  entry: VocabEntry,
-  opts: { repeated: boolean; corrected?: boolean; appended?: boolean; spelling?: string }
-): string {
-  const kind = entry.kind ? KIND_LABEL[entry.kind] : '표현';
-  const lines = [
-    opts.appended
-      ? `➕ <b>이어 붙였어요</b> · ${kind}`
-      : opts.corrected
-      ? `✏️ <b>고쳤어요</b> · ${kind}`
-      : opts.repeated
-        ? `📌 <b>이미 있는 ${kind}예요</b> · 헷갈린 횟수 ${entry.missCount}`
-        : `📝 <b>저장했어요</b> · ${kind}`,
-    vocabHeadline(entry),
-    ...(opts.spelling ? [escapeHtml(opts.spelling)] : []),
-    ...vocabDetailLines(entry),
-  ];
-  if (!entry.meaning) lines.push('⚠️ 뜻을 아직 못 채웠어요. 다음 복습 때 다시 채울게요.');
-  if (entry.tags.length) lines.push(`🏷 ${entry.tags.map((t) => `#${escapeHtml(t)}`).join(' ')}`);
-  if (entry.status === 'mastered') lines.push('🎓 외운 표현이에요');
-  else if (entry.nextReview) lines.push(`🗓 다음 복습 ${shortDate(entry.nextReview)}`);
-  return lines.join('\n');
-}
-
-/** 한국어 수정 요청이 왔는데 어느 표현을 고칠지 모를 때. */
-export const VOCAB_CORRECTION_TARGET_MISSING =
-  '✏️ 어느 표현을 고칠지 모르겠어요. 고칠 표현의 카드(저장·복습 메시지)에 <b>답장</b>으로 보내 주세요.';
-
-export function formatReviewHeader(count: number, remaining: number): string {
-  const more = remaining > 0 ? `\n<i>밀린 복습 ${remaining}개는 다음에 이어서 나와요</i>` : '';
-  return `🧠 <b>오늘의 TOEFL 복습</b> — ${count}개\n떠올려 보고 정답을 확인한 뒤 버튼을 눌러 주세요.${more}`;
-}
-
-/** 복습 퀴즈 1건 — 표현만 보이고 뜻은 스포일러로 가린다. 순수함수. */
-export function formatReviewItem(entry: VocabEntry, index: number, total: number): string {
-  const miss = entry.missCount > 0 ? ` · ❗헷갈림 ${entry.missCount}회` : '';
-  const answer = vocabDetailLines(entry).join('\n') || '(뜻 없음)';
-  return [
-    `🧠 ${index + 1}/${total} · 📦 박스 ${entry.box}${miss}`,
-    vocabHeadline(entry),
-    `정답 보기 → <tg-spoiler>${answer}</tg-spoiler>`,
-  ].join('\n');
-}
-
-// ---------------------------------------------------------------- TOEFL Writing
-
-export function formatWritingHeader(count: number): string {
-  return `✍️ <b>오늘의 TOEFL Writing</b> — ${count}문장\n한국어를 보고 영어로 써 본 뒤, 정답을 눌러 비교해 보세요.`;
-}
-
-/**
- * Writing 문제 1건 — 한국어만 보이고 영어는 스포일러. 교정본이 있으면 정답은 교정본이고,
- * 메모(무엇을 고쳤는지·기억할 표현)도 스포일러 안에 같이 넣는다. 순수함수.
- */
-export function formatWritingItem(entry: WritingEntry, index: number, total: number, retry = false): string {
-  const source = (retry ? '  🔁 지난번에 틀린 문장' : '') + (entry.source ? `  <i>${escapeHtml(entry.source)}</i>` : '');
-  const answer = [escapeHtml(clip(entry.text, 500))];
-  if (entry.note) answer.push(`💡 ${escapeHtml(clip(entry.note, 400))}`);
-  return [
-    `<b>${index + 1}/${total}</b>${source}`,
-    escapeHtml(clip(entry.korean ?? '', 600)),
-    `정답 → <tg-spoiler>${answer.join('\n')}</tg-spoiler>`,
-  ].join('\n');
-}
-
-/** 헤더 + 문제들을 한 메시지로 (넘치면 여러 메시지). today를 주면 다시 쓸 날이 된 문장에 🔁 표시. 순수함수. */
-export function formatWritingQuiz(entries: WritingEntry[], today?: string): string[] {
-  const sections = [
-    formatWritingHeader(entries.length),
-    ...entries.map((e, i) => formatWritingItem(e, i, entries.length, today !== undefined && isWritingRetryDue(e, today))),
-  ];
-  return packSections(sections, TELEGRAM_MAX);
-}
+// ---------------------------------------------------------------- 메시지 답장 · 버튼 정리
+// (TOEFL 단어장 카드·복습 퀴즈·Writing 출제 메시지는 2026-12-15에 없앴다 — 앱이 한다)
 
 /** 사용자 메시지에 답장으로 보낸다 (어떤 입력에 대한 카드인지 보이게). */
 export async function sendReply(
   token: string,
   chatId: string,
   text: string,
-  replyToMessageId?: number,
-  replyMarkup?: InlineKeyboard
+  replyToMessageId?: number
 ): Promise<void> {
   await callTelegram(token, 'sendMessage', {
     chat_id: chatId,
@@ -387,7 +276,6 @@ export async function sendReply(
     parse_mode: 'HTML',
     disable_web_page_preview: true,
     ...(replyToMessageId ? { reply_parameters: { message_id: replyToMessageId, allow_sending_without_reply: true } } : {}),
-    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   });
 }
 
@@ -398,8 +286,4 @@ export async function clearInlineKeyboard(token: string, chatId: number | string
     message_id: messageId,
     reply_markup: { inline_keyboard: [] },
   });
-}
-
-export function formatVocabError(text: string, reason: string): string {
-  return `⚠️ 저장하지 못했어요: <b>${escapeHtml(clip(text, 200))}</b>\n<i>${escapeHtml(clip(reason, 300))}</i>`;
 }

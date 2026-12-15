@@ -133,7 +133,7 @@ export function meView(): Child {
     h(
       'div',
       { class: 'card stack' },
-      h('p', { class: 'small muted' }, '표현과 문장은 hariesse에 바로 저장돼요. Telegram에서 적거나 답한 것도 여기에 곧바로 보여요.'),
+      h('p', { class: 'small muted' }, '표현과 문장은 hariesse에 바로 저장돼요. 앱에서 적거나 답한 것도 여기에 곧바로 보여요.'),
       h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'btn ghost sm', onclick: () => void load() }, '새로 고침'))
     ),
     h(

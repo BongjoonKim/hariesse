@@ -15,11 +15,7 @@ export interface ApiStackProps extends cdk.StackProps {
   rawBucket: s3.Bucket;
   /** 배포 stage (없으면 기본 배포). */
   stage?: string;
-  /** TOEFL 단어장 Lambda (PipelineStack) — Telegram 메시지를 비동기로 넘긴다. 없으면 단어장 꺼짐. */
-  vocabFn?: lambda.IFunction;
-  /** TOEFL Writing Lambda (PipelineStack) — /writing 명령을 비동기로 넘긴다. 없으면 명령 무시. */
-  writingFn?: lambda.IFunction;
-  /** 단어장 원본 테이블(WebStack) — 복습 버튼(알아요/몰라요/삭제)이 여기에 쓴다 */
+  /** 단어장 원본 테이블(WebStack) — 예전 Telegram 복습 카드의 버튼(알아요/몰라요/삭제)이 여기에 쓴다 */
   studyTable?: dynamodb.ITable;
 }
 
@@ -34,7 +30,7 @@ export class ApiStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props);
 
-    const { sourcesTable, articlesTable, profileTable, rawBucket, stage, vocabFn, writingFn } = props;
+    const { sourcesTable, articlesTable, profileTable, rawBucket, stage } = props;
     const prefix = configPrefix(stage);
     const SECRETS = secretNames(prefix.secrets);
 
@@ -52,8 +48,6 @@ export class ApiStack extends cdk.Stack {
         [ENV.PROFILE_TABLE]: profileTable.tableName,
         [ENV.RAW_BUCKET]: rawBucket.bucketName,
         ...(stage ? { [ENV.STAGE]: stage } : {}),
-        ...(vocabFn ? { [ENV.VOCAB_FUNCTION_NAME]: vocabFn.functionName } : {}),
-        ...(writingFn ? { [ENV.WRITING_FUNCTION_NAME]: writingFn.functionName } : {}),
         ...(props.studyTable ? { [ENV.STUDY_TABLE]: props.studyTable.tableName } : {}),
       },
       bundling: {
@@ -84,8 +78,6 @@ export class ApiStack extends cdk.Stack {
     sourcesTable.grantReadWriteData(feedbackFn);
     profileTable.grantReadWriteData(feedbackFn);
     props.studyTable?.grantReadWriteData(feedbackFn);
-    vocabFn?.grantInvoke(feedbackFn);
-    writingFn?.grantInvoke(feedbackFn);
 
     const fnUrl = feedbackFn.addFunctionUrl({
       authType: lambda.FunctionUrlAuthType.NONE, // 인증은 핸들러의 secret_token 검증
