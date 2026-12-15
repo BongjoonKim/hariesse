@@ -500,7 +500,7 @@ async function add(cfg: AppConfig, table: string, body: Body) {
   return { outcomes, today: await today(cfg, table) };
 }
 
-/** Writing 문장 1건 저장. 이미 있는 문장이면 undefined. 채우기에 실패하면 '새로 추가'로 두고 다음 12:00 실행(WritingFn)이 채운다. */
+/** Writing 문장 1건 저장. 이미 있는 문장이면 undefined. 채우기에 실패하면 '새로 추가'로 두고 매일 04:00 KST WritingFn이 다시 채운다. */
 async function addWriting(
   cfg: AppConfig,
   table: string,

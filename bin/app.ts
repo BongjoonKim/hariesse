@@ -75,8 +75,6 @@ const api = new ApiStack(app, `${P}Api`, {
   articlesTable: data.articlesTable,
   profileTable: data.profileTable,
   rawBucket: data.rawBucket,
-  vocabFn: pipeline.vocabFn,
-  writingFn: pipeline.writingFn,
   studyTable: webStack?.studyTable,
 });
 

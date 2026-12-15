@@ -10,7 +10,6 @@ import {
   WRITING_STATUS_LABEL,
 } from '../src/domain/writing';
 import { buildWritingProperties, parseWritingPage, WRITING_PROP } from '../src/lib/notion-writing';
-import { formatWritingItem, formatWritingQuiz } from '../src/lib/telegram';
 import { parseWritingEnrichment, buildWritingPrompt } from '../src/lib/bedrock';
 import type { WritingEntry } from '../src/lib/types';
 
@@ -160,45 +159,6 @@ describe('Notion 매핑', () => {
     });
     expect(e).not.toHaveProperty('corrected');
     expect(e).toMatchObject({ text: 'Hi there', quizCount: 0, status: undefined, korean: undefined });
-  });
-});
-
-describe('Telegram 포맷', () => {
-  test('한국어만 보이고 영어는 스포일러. 정답 = 문장 + 메모', () => {
-    const msg = formatWritingItem(
-      entry({
-        text: 'He wondered who was presenting at the seminar.',
-        korean: '그는 세미나에서 누가 발표하는지 궁금해했다.',
-        note: 'who presenting → who was presenting',
-        source: 'Power Test 2 (p70)',
-      }),
-      0,
-      5
-    );
-    expect(msg).toContain('<b>1/5</b>');
-    expect(msg).toContain('Power Test 2 (p70)');
-    expect(msg).toContain('그는 세미나에서 누가 발표하는지 궁금해했다.');
-    const spoiler = msg.slice(msg.indexOf('<tg-spoiler>'), msg.indexOf('</tg-spoiler>'));
-    expect(spoiler).toContain('He wondered who was presenting at the seminar.');
-    expect(spoiler).not.toContain('내가 쓴 것');
-    expect(spoiler).toContain('💡 who presenting');
-    // 영어는 스포일러 밖에 없어야 문제가 된다
-    expect(msg.slice(0, msg.indexOf('<tg-spoiler>'))).not.toContain('wondered');
-  });
-  test('메모가 없으면 스포일러엔 문장만', () => {
-    const msg = formatWritingItem(entry({ korean: '긴 통근에 쓸 믿을 만한 게 필요했다.' }), 2, 5);
-    expect(msg).toContain('<b>3/5</b>');
-    expect(msg).toContain('<tg-spoiler>I needed something reliable for my long daily commute</tg-spoiler>');
-  });
-  test('헤더 + 5문장이 메시지 1개에 들어간다. HTML은 이스케이프', () => {
-    const msgs = formatWritingQuiz(
-      Array.from({ length: 5 }, (_, i) => entry({ pageId: `p${i}`, korean: `문제 ${i} <b>`, text: `Answer ${i} & co` }))
-    );
-    expect(msgs).toHaveLength(1);
-    expect(msgs[0]).toContain('✍️ <b>오늘의 TOEFL Writing</b> — 5문장');
-    expect(msgs[0]).toContain('문제 0 &lt;b&gt;');
-    expect(msgs[0]).toContain('Answer 0 &amp; co');
-    expect(msgs[0].split('<tg-spoiler>')).toHaveLength(6);
   });
 });
 

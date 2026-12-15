@@ -1,5 +1,4 @@
 import { applyWritingResult, pickQuizEntries, isWritingRetryDue } from '../src/domain/writing';
-import { formatWritingQuiz } from '../src/lib/telegram';
 import type { WritingEntry } from '../src/lib/types';
 
 /** 영작 다시 쓰기 — 틀린 문장의 간격 반복 (2026-12-15) */
@@ -82,17 +81,5 @@ describe('pickQuizEntries — 다시 쓸 문장 먼저', () => {
     expect(isWritingRetryDue({ nextReview: '2026-12-16' }, TODAY)).toBe(false);
     expect(isWritingRetryDue({}, TODAY)).toBe(false);
     expect(isWritingRetryDue({ nextReview: TODAY, status: 'excluded' }, TODAY)).toBe(false);
-  });
-});
-
-describe('Telegram 출제 — 다시 쓸 문장 표시', () => {
-  test('today를 주면 다시 쓸 날이 된 문장에만 🔁', () => {
-    const [msg] = formatWritingQuiz([entry({ pageId: 'a', box: 1, nextReview: TODAY }), entry({ pageId: 'b' })], TODAY);
-    expect(msg.match(/🔁/g)).toHaveLength(1);
-    expect(msg.indexOf('🔁')).toBeLessThan(msg.indexOf('2/2'));
-  });
-  test('today 없이 부르면 표시 없음 (예전 동작)', () => {
-    const [msg] = formatWritingQuiz([entry({ box: 1, nextReview: TODAY })]);
-    expect(msg).not.toContain('🔁');
   });
 });

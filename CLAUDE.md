@@ -17,8 +17,10 @@
 > **2026-11-20 다이제스트 읽음 표시·재전송: 버튼을 하나도 안 누른 글은 3일 뒤부터 하루 1건씩 읽을 때까지 다시 온다(`✅ 읽음` 버튼 추가). 전달 글 TTL은 전송 시점 + 90일, curate·deliver는 최근 수집순. Reddit 소스 9개 muted — 2026-11-23 Prod 배포 완료(#25·#30). 첫 확인은 11/24 07:00 다이제스트.**
 > **2026-11-22 웹 "오늘의 미션": `https://hariesse.nadeliv.com` (CloudFront + S3 + WebFn + 학습 테이블). 단어 복습·Writing 영작·등록·기술 글·책 읽기를 하루 미션으로 묶고 연속 기록을 준다. Notion이 원본, DynamoDB는 사본 — 2026-11-22 Prod 배포 완료(#26·#28, HANDOFF 맨 위 블록). 로그인 후 E2E는 미확인.**
 > **2026-12-14 iOS 앱 준비 + DB 원본 전환: 단어장·Writing의 원본을 Notion → 학습 테이블(DynamoDB)로 옮김. Telegram·웹·앱이 같은 테이블에 쓰고 30분 Notion 동기화는 없앰. 앱용 토큰·AI 검수 API 추가 — 2026-12-15 Prod 배포 완료(#33·#34·#36). Telegram·웹 E2E 확인 완료, 앱 토큰 로그인은 미확인(HANDOFF 맨 위 블록 "배포 기록").**
+> **2026-12-15 Telegram 단어장·Writing 중단: 복습·연습은 iOS 앱이 한다. 21:00 단어 복습·12:00 Writing 출제·`/review`·`/writing`·Telegram 메시지로 등록하기를 없앰. VocabFn·WritingFn은 매일 04:00 KST에 빈 칸 채우기만(Telegram 발송 없음) — develop PR, Prod 미반영 (HANDOFF 맨 위 블록).**
 > **2026-12-15 웹 홈 화면 아이콘: iOS 앱 스토어 배포는 나중으로 미루고 당분간 Safari "홈 화면에 추가"로 쓴다(`apple-touch-icon.png` + `manifest.json`) — 2026-12-15 Prod 배포 완료(#38·#39). 아이폰 홈 화면 확인은 미확인.**
-> **2026-12-15 영작 다시 쓰기: AI가 틀렸다고 하면 `✍️ 다시 쓰기`로 맞을 때까지 다시 쓰고(정답은 숨기고 고칠 점만 힌트), 틀린 문장은 간격 반복(내일 → 3·7·14·30일)으로 웹 영작·Telegram 12:00 출제에 먼저 나온다 — develop PR, Prod 미반영(HANDOFF 맨 위 블록).**
+> **2026-12-15 영작 다시 쓰기: AI가 틀렸다고 하면 `✍️ 다시 쓰기`로 맞을 때까지 다시 쓰고(정답은 숨기고 고칠 점만 힌트), 틀린 문장은 간격 반복(내일 → 3·7·14·30일)으로 웹 영작에 먼저 나온다(Telegram 출제는 같은 날 없앰) — develop PR, Prod 미반영(HANDOFF 맨 위 블록).**
+> **2026-12-15 영작 AI 피드백 + 애매한 띄어쓰기 무시: `8:30PM`/`8:30 PM` 같은 차이는 맞게 본다. 웹 영작은 그대로 안 쓴 답마다 AI가 고친 곳·이유·더 자연스러운 영작을 알려 준다. Writing 모델은 SSM `writing-model-id`(기본 Opus 5.5) — 2026-12-15 Prod 배포 완료(#41·#42).**
 > **⚠️ 작업이 끝나면 반드시 push + develop PR까지. 미머지 PR이 있으면 먼저 확인(2026-10-18, PR #13이 머지 안 된 채 #14가 배포된 사례).**
 > **운영(소스 추가·상태 확인·설정 조정)은 관리자 웹 없이 Claude Code 세션에서 한다 (2026-10-04 결정, HANDOFF §2).**
 > **2026-10-04 stage 분리: 같은 계정에 두 번째 배포(`stage=design`, 디자인 다이제스트) + 운영 전용 IAM 사용자 — 10/10 배포, 10/16 develop에 합침.**
@@ -50,7 +52,7 @@ Mac과 Windows PC 두 곳에서 작업한다. Claude Code의 세션·메모리(`
   (CI가 Prod 배포 때 `deploy:design`도 실행한다 — 로컬에서 돌리지 말 것).
   `operator=true`는 `OperatorStack`(운영 전용 IAM 사용자 + 접두어 범위 정책)을 만든다. `-c operatorDeploy=true`를 주면 CDK 배포 권한까지 붙지만 기본은 끔.
 - 시드도 세트로 나뉜다: `npm run seed`(내 것) / `npm run seed:design`(디자인). **테이블 이름이 어느 stage 것인지 확인하고 실행.**
-- `-c vocab=false`: VocabFn + 21:00 복습 스케줄, WritingFn + 12:00 출제 스케줄 생략. Feedback Lambda에 `VOCAB_FUNCTION_NAME`/`WRITING_FUNCTION_NAME`이 없어 메시지·`/writing`은 무시. TOEFL 단어장·Writing은 내 배포 전용.
+- `-c vocab=false`: VocabFn·WritingFn(빈 칸 채우기)과 그 스케줄 생략. TOEFL 단어장·Writing은 내 배포 전용.
 - 카테고리 `design` 추가됨. 큐레이션 프롬프트에 SSM `user-persona`(사용자 소개)가 들어간다(없으면 생략).
 
 ## 현재 상태: Phase 1 + Feedback + 소스 확장
@@ -62,14 +64,14 @@ Mac과 Windows PC 두 곳에서 작업한다. Claude Code의 세션·메모리(`
   Kubernetes → Jenkins → Node.js → Langflow → React 순으로 트랙을 돌고, 트랙 안에서는 1강부터 순서대로.
   버튼 `[✅ 이해했어요][🔁 쉽게 다시]` — 쉽게 다시 = 다음 회차에 진도를 멈추고 그 레슨을 쉬운 버전으로 재발송.
   전 과정(45레슨)을 다 돌면 같은 목차를 심화 모드로 다시 돈다.
-- **TOEFL 단어장**: 봇에 영어 단어·표현·문장을 보내거나 Notion "TOEFL Vocab" DB에 `표현`만 적으면
-  Bedrock이 빈 칸(뜻/번역·품사·예문·동의어·TOEFL 팁)을 채운다. 매일 21:00 KST에 복습 퀴즈(뜻은 스포일러)
-  `[✅ 알아요][❌ 몰라요]` → Leitner 박스(1·3·7·14·30일). **원본 저장소는 학습 테이블(DynamoDB)** — 2026-12-14부터. Notion에는 쓰지 않는다.
-  뜻이 틀리면 카드에 **답장**하거나 답장 없이 한국어로 고쳐 달라고 하면(24시간 안 마지막 저장 표현) Bedrock이 카드를 다시 쓴다.
-- **TOEFL Writing 문장 연습**: Notion "TOEFL Writing" DB에 `문장`(교재 연습하며 쓴 영어)만 적으면 Bedrock이 `한국어`(문제)·`메모`를
-  채우고, 매일 12:00 KST에 덜 나온 문장부터 5개를 한 메시지로 보낸다 — 한국어만 보이고 영어는 `<tg-spoiler>`. 버튼·채점 없음. `/writing` = 지금 바로.
-  문법·철자를 고친 문장은 `문장`에 **덮어쓴다**(오타 = 타이핑 실수, 원문은 안 남김). **원본 저장소는 학습 테이블(DynamoDB)** — 문장은 웹·앱에서 쓴다. `상태=제외`면 출제 안 함. 사용자가 직접 쓴 한국어·메모는 덮지 않는다.
-- **웹 "오늘의 미션"** (`https://hariesse.nadeliv.com`, 내 배포 전용): Telegram은 알림, 웹은 한 번에 보고·등록하고·골라서 복습하는 곳.
+- **TOEFL 단어장**: 앱·웹에서 영어 단어·표현·문장을 등록하면 Bedrock이 빈 칸(뜻/번역·품사·예문·동의어·TOEFL 팁)을 채운다(`captureExpression`).
+  복습은 앱·웹에서 Leitner 박스(1·3·7·14·30일). **원본 저장소는 학습 테이블(DynamoDB)** — 2026-12-14부터. Notion에는 쓰지 않는다.
+  **Telegram 등록·뜻 수정·이어 붙이기·21:00 복습 퀴즈·`/review`는 2026-12-15에 없앴다(사용자 결정 — 앱이 한다).** 봇에 메시지를 보내면 "앱에서 등록해요" 한 줄만 답한다.
+  예전에 보낸 복습 카드의 버튼(`t1|`)은 계속 동작한다. VocabFn은 매일 04:00 KST에 등록 때 뜻 채우기가 실패한 행만 다시 채운다(Telegram 발송 없음).
+- **TOEFL Writing 문장 연습**: 앱·웹에서 영어 문장을 쓰면 Bedrock이 `한국어`(문제)·`메모`를 채우고, 연습(영작·AI 검수)은 앱·웹에서 한다.
+  **12:00 Telegram 출제·`/writing`은 2026-12-15에 없앴다.** WritingFn은 매일 04:10 KST에 한국어가 빈 행만 다시 채운다(Telegram 발송 없음).
+  문법·철자를 고친 문장은 `문장`에 **덮어쓴다**(오타 = 타이핑 실수, 원문은 안 남김). **원본 저장소는 학습 테이블(DynamoDB)**. `상태=제외`면 출제 안 함. 사용자가 직접 쓴 한국어·메모는 덮지 않는다.
+- **웹 "오늘의 미션"** (`https://hariesse.nadeliv.com`, 내 배포 전용): Telegram은 다이제스트·레슨 알림, 웹(과 iOS 앱)은 단어장·Writing을 등록하고 골라서 복습하는 곳.
   미션 5종(단어 복습 / Writing 영작 / 새 표현 등록 / 기술 글 읽기 / 책 읽기)을 다 하면 하루 완료 → 연속 기록 🔥. 목표는 기록 탭에서 바꾼다(0 = 끔).
   웹의 복습 답은 Telegram 버튼과 같은 Leitner 박스를 쓴다. 비밀번호 1개 로그인(Secrets `hariesse/web-password`).
 - **제외(다음 증분)**: Sources 가중치의 스코어링 반영, Profile 패턴학습,
@@ -79,10 +81,9 @@ Mac과 Windows PC 두 곳에서 작업한다. Claude Code의 세션·메모리(`
 - **DataStack**: DynamoDB `Sources`/`Articles`/`Profile` + S3(raw 본문).
 - **PipelineStack**: Lambda 3개(collect/curate/deliver) + Step Functions(순차) + EventBridge(매일 07:00 KST = 22:00 UTC).
   + LearnFn(학습 레슨) + 별도 EventBridge(매일 20:00 KST = 11:00 UTC). SFN 밖에서 독립 실행.
-  + VocabFn(TOEFL 단어장: capture/review) + EventBridge(매일 21:00 KST = 12:00 UTC).
-  + WritingFn(TOEFL Writing 출제) + EventBridge(매일 12:00 KST = 03:00 UTC).
+  + VocabFn·WritingFn(TOEFL 단어장·Writing 빈 칸 채우기) + EventBridge(매일 04:00·04:10 KST = 19:00·19:10 UTC). Telegram 발송 없음.
 - **ApiStack**: Feedback Lambda + Function URL(Telegram webhook, secret_token 헤더 인증).
-  버튼(callback_query) + 메시지(message → VocabFn 비동기 호출, `/writing` → WritingFn). 둘 다 PipelineStack에 있고 cross-stack으로 넘긴다.
+  버튼(callback_query). 메시지(message)는 내 채팅이면 "단어장은 앱에서" 한 줄 답장만 — VocabFn·WritingFn을 부르지 않는다(2026-12-15).
 - **WebStack**: CloudFront(`/` → S3 정적 프론트, `/api/*` → WebFn Function URL) + 학습 테이블(DynamoDB pk/sk) — 학습 테이블이 단어장·Writing의 **원본**이라 VocabFn·WritingFn·Feedback도 이 테이블을 받아 쓴다(bin에서 WebStack을 먼저 만든다).
   도메인·인증서는 `cdk.json` context `webDomain`(nadeliv.com 호스팅 영역 + us-east-1 `*.nadeliv.com` 인증서 — nadeliv와 공유, 지우지 말 것).
 - **LLM**: Amazon Bedrock(Claude), 서울 리전 ap-northeast-2. 모델 ID는 SSM 분리, 교차리전 추론 프로파일(`apac.*`).
@@ -119,7 +120,7 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
   `notionFetch`/`queryDatabase`/속성 파서는 export — Writing DB도 같이 쓴다.
 - `src/domain/writing.ts` — Writing 문장 연습: 채우기 대상/교정 반영(`applyWritingEnrichment`)/출제 순서(순수함수, 테스트 대상).
 - `src/lib/notion-writing.ts` — (옛 원본) "TOEFL Writing" DB 속성 매핑. 가져오기 스크립트 전용.
-- `src/lib/vocab-capture.ts` — 표현 1건 저장(`captureExpression`). VocabFn(Telegram)과 WebFn이 같이 쓴다.
+- `src/lib/vocab-capture.ts` — 표현 1건 저장(`captureExpression`). WebFn(웹·앱 등록)이 쓰고, VocabFn은 `tryEnrich`만 쓴다.
 - `src/domain/missions.ts` — 오늘의 미션/하루 완료/연속 기록(순수함수, 테스트 대상). 미션 추가는 `MissionId` + `buildMissions`.
 - `src/domain/web-auth.ts` — 비밀번호 비교·세션 토큰(HMAC)·로그인 잠금(순수함수, 테스트 대상).
 - `src/lib/study-store.ts` — 학습 테이블 = 단어장·Writing **원본** CRUD(`getEntry`·`createVocab`·`createWriting`·`updateEntry`(준 칸만)·`trashEntry`·`findVocabByKey`) + 하루 기록·META.
@@ -146,18 +147,15 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
   레슨 추가는 트랙 끝에. 참고 링크는 LLM이 만들지 않고 `curriculum.ts`의 공식 문서만 쓴다(지어낸 URL 방지).
 - **학습 진도 저장 위치**: Profile 테이블의 `pk='LEARNING'` 아이템. 같은 KST 날짜엔 1번만 발송(`lastSentDate`).
   수동 테스트: `aws lambda invoke --function-name <LearnFunctionName> --payload '{"force":true}' ...`
-- **callback_data prefix**: `v1|` = 다이제스트 피드백, `l1|` = 학습 레슨 버튼, `t1|` = TOEFL 단어장(k 알아요 / f 몰라요 / x 삭제 + Notion page id 32자).
-- **단어장 메시지는 내 채팅만**: 봇엔 누구나 말을 걸 수 있다. Feedback은 SSM `telegram-chat-id`와 다른 채팅의 message를 버린다.
-  webhook `allowed_updates`에 `message`가 있어야 메시지가 온다.
-- **단어장 enrich는 빈 칸만 채운다**: 사용자가 Notion에 적은 뜻·예문을 Bedrock 결과로 덮지 말 것 (`fillFromEnrichment`).
-  예외는 사용자가 직접 보낸 **수정 요청**(`applyRevision`) — 그때만 채워진 칸을 덮는다. 한글이 영문보다 많은 메시지는 새 표현으로 저장하지 않는다(`isCorrectionRequest`).
-- **단어장 의도 분류는 한글이 섞였을 때만**: 영어만 있는 메시지는 Bedrock 분류 없이 바로 저장한다(비용·지연 유지). 한글>영문이면 revise 빠른 경로,
-  그 사이만 `classifyVocabMessage`. 분류 결과의 `english`는 `splitKoreanInstruction`으로 한 번 더 걸러 **한국어 지시가 표현에 섞여 저장되지 않게** 한다.
-  append는 표현·키·종류를 코드(`appendToEntry`)가 정하고 Bedrock은 번역·예문만 다시 쓴다.
-- **단어장 철자 교정은 표현에 반영하되 원문은 남기지 않는다**: Bedrock 응답 `correctedText`(또는 수정 결과 `text`)가 철자만 다르면 고친 철자로 표현·키·종류를 저장한다(`detectSpellingCorrection`, `spellingOfRevision`).
-  Notion 메모에 원문·교정 기록을 쓰지 말 것(사용자 결정 2026-10-18). 카드 안내 한 줄만. 고유명사·구어체·고의적 표기는 교정하지 않도록 프롬프트에 명시되어 있다 — 풀지 말 것.
+- **callback_data prefix**: `v1|` = 다이제스트 피드백, `l1|` = 학습 레슨 버튼, `t1|` = TOEFL 단어장(k 알아요 / f 몰라요 / x 삭제 + 행 id 32자) — 새로 보내지는 않지만 예전 메시지의 버튼이 아직 동작한다.
+- **Telegram은 단어장·Writing 입력 창구가 아니다** (사용자 결정 2026-12-15): 복습·연습·등록은 iOS 앱(웹)이 한다. Telegram 등록·`/review`·`/writing`·정기 복습/출제 발송을 되살리지 말 것.
+  Feedback은 SSM `telegram-chat-id`와 다른 채팅의 message를 버리고, 내 채팅이면 앱을 쓰라고 한 줄만 답한다.
+- **단어장 enrich는 빈 칸만 채운다**: 사용자가 적은 뜻·예문(`표현 :: 뜻`)을 Bedrock 결과로 덮지 말 것 (`fillFromEnrichment`). 웹·앱 수정은 사용자가 직접 고친 칸만 바꾼다.
+  웹 등록은 한글이 섞인 줄을 거절한다(`hasKoreanInstruction`, `표현 :: 뜻`의 뜻은 예외).
+- **단어장 철자 교정은 표현에 반영하되 원문은 남기지 않는다**: Bedrock 응답 `correctedText`가 철자만 다르면 고친 철자로 표현·키·종류를 저장한다(`detectSpellingCorrection`).
+  메모에 원문·교정 기록을 쓰지 말 것(사용자 결정 2026-10-18). 고유명사·구어체·고의적 표기는 교정하지 않도록 프롬프트에 명시되어 있다 — 풀지 말 것.
   dedup 키가 같은 차이(대소문자·문장부호)는 교정이 아니다. 고친 철자가 이미 있는 표현이면 새 행을 만들지 말고 그 카드의 헷갈린 횟수 +1.
-- **VocabFn 비동기 재시도 0회**: capture가 재실행되면 같은 표현이 '또 헷갈림'으로 집계된다. WritingFn도 0회(같은 문제가 두 번 온다).
+- **VocabFn·WritingFn은 빈 칸 채우기만**: 실행 1회에 Bedrock `VOCAB_ENRICH_CAP`(20) / `WRITING_ENRICH_CAP`(30)건까지. 채운 행은 상태가 바뀌어 다음 실행에서 다시 부르지 않는다.
 - **Writing 교정은 `문장`에 덮어쓴다** (사용자 결정 2026-11-13, 그 전엔 `교정` 칸에 따로 뒀음): 문장의 오류는 타이핑 실수라 쓴 것과 고친 것을 비교하지 않는다.
   Bedrock `corrected`가 쓴 것과 조금이라도 다르면(대소문자·문장부호 포함) `문장`·`키`를 그걸로 바꾼다(`applyWritingEnrichment`). 원문은 어디에도 남기지 않고 `메모`에 무엇을 고쳤는지만.
   `교정` 속성은 코드에서 읽지도 쓰지도 않는다 — DB에 칸이 남아 있어도 무시. 출제 상태 기록은 `applyQuizSent` 필드만 PATCH — 사용자가 손댄 칸을 다시 쓰지 않게.
@@ -188,7 +186,7 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
 ## 설정값 위치
 - SSM `/hariesse/*`: bedrock-model-id, bedrock-region, exploration-ratio, notion-database-id,
   telegram-chat-id, daily-bedrock-cap, daily-curate-cap, digest-size, digest-min-size, digest-min-score,
-  vocab-review-size(기본 10), writing-quiz-size(기본 5), writing-model-id(기본 `global.anthropic.claude-opus-5-5`).
+  writing-model-id(기본 `global.anthropic.claude-opus-5-5`). (`vocab-review-size`·`writing-quiz-size`는 Telegram 발송과 같이 2026-12-15에 없앴다 — SSM에 남아 있어도 안 읽는다.)
   (`vocab-notion-database-id`·`writing-notion-database-id`는 남아 있지만 런타임이 더 이상 보지 않는다 — 단어장·Writing은 학습 테이블이 있으면 켜진다.)
 - 다이제스트 건수: 점수 ≥ `digest-min-score`(기본 70)인 글 수를 [`digest-min-size`(2), `digest-size`(4)]로 클램프.
 - Secrets `hariesse/telegram-bot-token`, `hariesse/notion-token`.
