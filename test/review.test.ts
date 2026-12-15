@@ -1,4 +1,4 @@
-import { buildReviewPrompt, parseSentenceReview, responseText } from '../src/lib/bedrock';
+import { buildInvokeBody, buildReviewPrompt, parseSentenceReview, responseText, REVIEW_EFFORT } from '../src/lib/bedrock';
 
 describe('문장 검수 프롬프트', () => {
   it('주어진 것만 넣는다', () => {
@@ -68,5 +68,16 @@ describe('responseText', () => {
     expect(responseText({ content: [{ type: 'text', text: 'hi' }] })).toBe('hi');
     expect(responseText({})).toBe('');
     expect(responseText(undefined)).toBe('');
+  });
+});
+
+describe('Bedrock 요청 본문 — 생각의 깊이', () => {
+  it('effort를 주면 output_config에 넣고, 안 주면 넣지 않는다 (옛 모델은 effort를 받지 않는다)', () => {
+    expect(buildInvokeBody('sys', 'hi', 100, 'high')).toMatchObject({ max_tokens: 100, output_config: { effort: 'high' } });
+    expect(buildInvokeBody('sys', 'hi', 100)).not.toHaveProperty('output_config');
+  });
+
+  it('영작 검수는 high로 깊게 생각시킨다 (사용자 결정 2026-12-15)', () => {
+    expect(REVIEW_EFFORT).toBe('high');
   });
 });

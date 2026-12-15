@@ -177,6 +177,8 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
   `/api/review`는 `record: true` + `pageId`일 때만 일정에 반영한다 — 앱·새 문장 검수처럼 record 없이 부르면 판정만. 출제 순서(`pickQuizEntries(…, today)`): 다시 쓸 날이 된 것 → 일정 없는 것(덜 나온 순) → 아직 날이 안 된 것.
 - **애매한 띄어쓰기는 틀린 게 아니다** (사용자 결정 2026-12-15): `8:30PM`/`8:30 PM`, `e-mail`/`email` 같은 차이로 영작을 틀렸다고 하거나 문장을 고치지 않는다(`sameWritingAnswer`, `detectWritingCorrection`, 교정·검수 프롬프트).
 - **Writing 모델은 따로**: 교정(`enrichWriting`)·검수(`reviewSentence`)는 `cfg.writingModelId`(SSM `writing-model-id`, 기본 Opus 5.5). 다이제스트용 `bedrockModelId`와 섞지 말 것.
+  검수(`reviewSentence`)는 `REVIEW_EFFORT = 'high'`(Opus 5.5 기본 medium보다 깊게, `max_tokens` 8000) — 사용자 결정 2026-12-15, Fable 대신 고름.
+  `writing-model-id`를 effort를 받지 않는 옛 모델(Haiku 4.5 등)로 바꾸면 400이 난다. Fable은 계정 데이터 보존 모드를 바꿔야 호출된다(HANDOFF).
   최근 모델은 응답에 thinking 블록이 먼저 올 수 있다 — Bedrock 응답은 `responseText`로만 읽는다(`content[0].text` 금지).
 - **웹 복습은 간격 반복을 깨지 않게**: 복습할 차례가 아닌 표현의 "알아요"는 박스를 올리지 않는다(`reviewVocab`). Writing 미션은 웹에서 써 본 문장만 센다.
 - **프론트 빌드는 synth 안에서**: `web-stack.ts`의 `buildWebAssets()`가 `web/dist`를 만든다. `.gitignore`가 `*.js`를 막으므로 프론트 소스는 `.ts`로만 쓴다.
