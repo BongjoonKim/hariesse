@@ -5,7 +5,7 @@
 > 🏠 **2026-12-15 웹을 아이폰 홈 화면 아이콘으로 (사용자 결정): App Store·TestFlight 배포는 나중으로 미루고, 당분간은 Safari "홈 화면에 추가"로 쓴다.**
 > `web/public`에 `apple-touch-icon.png`(180)·`icon-192/512.png`·`manifest.json` 추가, `index.html`에 링크. 아이콘은 파비콘과 같은 초록 H.
 > 홈 화면 앱은 Safari와 쿠키를 따로 쓰므로 처음 한 번 다시 로그인한다(세션 30일). iOS 앱(`hariesse-ios`)에는 아직 앱 아이콘이 없다 — 배포할 때 만들 것.
-> develop PR, **Prod 미반영** — Prod 배포 후 아이폰에서 홈 화면에 추가해 확인할 것.
+> **2026-12-15 Prod 배포 완료(#38·#39)**: 운영 사이트에서 `/apple-touch-icon.png`·`/manifest.json`·`/icon-192.png`·`/icon-512.png` 200 확인. **아이폰에서 홈 화면에 추가한 모습·로그인 유지는 미확인.**
 
 > 📱 **2026-12-14 iOS 앱 "hariesse" — 디자인 시안 + 방향 결정 (코드 없음, 구현 전).**
 > 사용자 요청: Telegram으로 받던 학습을 nadeliv iOS 앱처럼 앱에서 계속 공부하고 싶다. 백엔드는 지금 것(WebFn·학습 테이블)을 쓴다.
