@@ -32,7 +32,7 @@ import {
   BOX_INTERVAL_DAYS,
   type ReviewResult,
 } from '../../domain/vocab';
-import { normalizeWritingKey, applyWritingEnrichment, applyQuizSent, pickQuizEntries, sameWritingAnswer } from '../../domain/writing';
+import { normalizeWritingKey, applyWritingEnrichment, applyQuizSent, pickQuizEntries, sameWritingAnswer, applyWritingResult, isWritingRetryDue } from '../../domain/writing';
 import {
   buildMissions,
   summarize,
@@ -234,7 +234,7 @@ async function today(_cfg: AppConfig, table: string): Promise<TodayPayload> {
 
   const due = pickDueEntries(vocab, date, Number.MAX_SAFE_INTEGER);
   const attempted = new Set(day.writingIds);
-  const quizAll = pickQuizEntries(writing, Number.MAX_SAFE_INTEGER);
+  const quizAll = pickQuizEntries(writing, Number.MAX_SAFE_INTEGER, date);
   const missions = buildMissions(settings, day, {
     vocabDue: due.length,
     vocabReviewedToday: vocab.filter((e) => e.lastReviewed === date).length,
@@ -264,6 +264,8 @@ async function today(_cfg: AppConfig, table: string): Promise<TodayPayload> {
     book: day.book,
     dueIds: due.map((e) => e.pageId),
     quizIds: quizAll.filter((e) => !attempted.has(e.pageId)).map((e) => e.pageId),
+    // 다시 쓸 날이 된 문장 (오늘 아직 안 쓴 것) — quizIds 맨 앞에 같은 순서로 있다
+    retryIds: quizAll.filter((e) => !attempted.has(e.pageId) && isWritingRetryDue(e, date)).map((e) => e.pageId),
     techIds: day.techIds,
   };
 }
@@ -367,23 +369,29 @@ async function deleteVocab(cfg: AppConfig, table: string, body: Body) {
 
 // ---------------------------------------------------------------- Writing
 
+/**
+ * 영작 1회. 정답 문장과 같으면(대소문자·문장부호·띄어쓰기만 다른 것 포함) 맞음, 빈 답(모르겠어요)은 틀림으로 다시 쓰기 일정에 반영한다.
+ * 그 밖의 답은 여기서 판정하지 않는다 — 웹이 이어서 `/review`(record)로 AI 판정을 받아 그쪽에서 반영한다.
+ * 같은 문장을 같은 날 다시 써도(다시 쓰기) 출제 횟수는 한 번만 센다.
+ */
 async function attemptWriting(cfg: AppConfig, table: string, body: Body) {
   const pageId = pageIdOf(body);
   const entry = await getEntry<WritingEntry>(table, 'WRITING', pageId);
   if (!entry) throw new HttpError(404, '없는 문장이에요');
   const answer = typeof body.answer === 'string' ? body.answer : '';
   const date = kstDate();
+  const match = sameWritingAnswer(answer, entry.text);
   // 출제 기록은 Telegram 출제와 같은 칸을 쓴다 — 웹에서 써 본 문장은 Telegram에서도 뒤로 밀린다
-  const sent = applyQuizSent(entry, date);
-  const merged = (await updateEntry<WritingEntry>(table, 'WRITING', pageId, sent)) ?? { ...entry, ...sent };
+  const sent = entry.lastQuizzed === date ? {} : applyQuizSent(entry, date);
+  const result = match || answer.trim() === '' ? applyWritingResult(entry, match, date) : undefined;
+  const fields = { ...sent, ...result };
+  const merged = Object.keys(fields).length
+    ? (await updateEntry<WritingEntry>(table, 'WRITING', pageId, fields)) ?? { ...entry, ...fields }
+    : entry;
 
   const day = await getDay(table, date);
   if (!day.writingIds.includes(pageId)) await putDay(table, { ...day, writingIds: [...day.writingIds, pageId] });
-  return {
-    entry: merged,
-    match: sameWritingAnswer(answer, entry.text),
-    today: await today(cfg, table),
-  };
+  return { entry: merged, match, today: await today(cfg, table) };
 }
 
 async function updateWriting(cfg: AppConfig, table: string, body: Body) {
@@ -413,8 +421,10 @@ function optionalText(v: unknown, max: number): string | undefined {
 }
 
 /**
- * 사용자가 직접 만든 영어 문장을 Bedrock이 판정한다. 저장은 하지 않는다 — 판정만.
+ * 사용자가 직접 만든 영어 문장을 Bedrock이 판정한다. 답은 저장하지 않는다 — 판정만.
  * `pageId`(Writing 문장)를 주면 그 문장의 한국어·영어를 의도/참고로 쓴다. `spoken`이면 음성 인식 결과로 본다.
+ * `record: true`와 `pageId`를 같이 주면 판정(correct = 맞음, minor·wrong = 틀림)을 그 문장의 다시 쓰기 일정에 반영하고
+ * 바뀐 문장을 `entry`로 돌려준다 — 그날의 첫 판정만 반영된다(applyWritingResult).
  */
 async function review(cfg: AppConfig, table: string, body: Body): Promise<ReviewPayload> {
   const answer = optionalText(body.answer, REVIEW_MAX_CHARS + 1);
@@ -423,8 +433,9 @@ async function review(cfg: AppConfig, table: string, body: Body): Promise<Review
 
   let korean = optionalText(body.korean, REVIEW_MAX_CHARS);
   let reference: string | undefined;
+  let entry: WritingEntry | undefined;
   if (body.pageId !== undefined) {
-    const entry = await getEntry<WritingEntry>(table, 'WRITING', pageIdOf(body));
+    entry = await getEntry<WritingEntry>(table, 'WRITING', pageIdOf(body));
     if (!entry) throw new HttpError(404, '없는 문장이에요');
     korean = korean ?? entry.korean;
     reference = entry.text;
@@ -438,7 +449,13 @@ async function review(cfg: AppConfig, table: string, body: Body): Promise<Review
   // 검수하는 동안 다른 요청이 하루 기록을 바꿨을 수 있어 다시 읽고 센다
   const day = await getDay(table, date);
   await putDay(table, { ...day, aiReviews: (day.aiReviews ?? 0) + 1 });
-  return { review: result, remaining: Math.max(0, REVIEW_DAILY_CAP - (day.aiReviews ?? 0) - 1) };
+  const remaining = Math.max(0, REVIEW_DAILY_CAP - (day.aiReviews ?? 0) - 1);
+  if (body.record === true && entry) {
+    const fields = applyWritingResult(entry, result.verdict === 'correct', date);
+    const updated = fields ? (await updateEntry<WritingEntry>(table, 'WRITING', entry.pageId, fields)) ?? { ...entry, ...fields } : entry;
+    return { review: result, remaining, entry: updated };
+  }
+  return { review: result, remaining };
 }
 
 // ---------------------------------------------------------------- 등록

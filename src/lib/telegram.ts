@@ -3,6 +3,7 @@ import { AREA_LABEL } from '../domain/curriculum';
 import { encodeLessonCallback, type LessonPlan } from '../domain/learning';
 import { encodeVocabCallback, shortDate, KIND_LABEL } from '../domain/vocab';
 import type { Article, Category, LessonContent, SourceType, VocabEntry, WritingEntry } from './types';
+import { isWritingRetryDue } from '../domain/writing';
 
 const CATEGORY_LABEL: Record<Category, string> = {
   travel: '여행',
@@ -352,8 +353,8 @@ export function formatWritingHeader(count: number): string {
  * Writing 문제 1건 — 한국어만 보이고 영어는 스포일러. 교정본이 있으면 정답은 교정본이고,
  * 메모(무엇을 고쳤는지·기억할 표현)도 스포일러 안에 같이 넣는다. 순수함수.
  */
-export function formatWritingItem(entry: WritingEntry, index: number, total: number): string {
-  const source = entry.source ? `  <i>${escapeHtml(entry.source)}</i>` : '';
+export function formatWritingItem(entry: WritingEntry, index: number, total: number, retry = false): string {
+  const source = (retry ? '  🔁 지난번에 틀린 문장' : '') + (entry.source ? `  <i>${escapeHtml(entry.source)}</i>` : '');
   const answer = [escapeHtml(clip(entry.text, 500))];
   if (entry.note) answer.push(`💡 ${escapeHtml(clip(entry.note, 400))}`);
   return [
@@ -363,9 +364,12 @@ export function formatWritingItem(entry: WritingEntry, index: number, total: num
   ].join('\n');
 }
 
-/** 헤더 + 문제들을 한 메시지로 (넘치면 여러 메시지). 순수함수. */
-export function formatWritingQuiz(entries: WritingEntry[]): string[] {
-  const sections = [formatWritingHeader(entries.length), ...entries.map((e, i) => formatWritingItem(e, i, entries.length))];
+/** 헤더 + 문제들을 한 메시지로 (넘치면 여러 메시지). today를 주면 다시 쓸 날이 된 문장에 🔁 표시. 순수함수. */
+export function formatWritingQuiz(entries: WritingEntry[], today?: string): string[] {
+  const sections = [
+    formatWritingHeader(entries.length),
+    ...entries.map((e, i) => formatWritingItem(e, i, entries.length, today !== undefined && isWritingRetryDue(e, today))),
+  ];
   return packSections(sections, TELEGRAM_MAX);
 }
 

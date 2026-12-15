@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { buildWebAssets } from '../lib/stacks/web-stack';
 import { kstDate, addDays, applyReview, pickDueEntries, normalizeVocabKey } from '../src/domain/vocab';
-import { applyQuizSent, pickQuizEntries, normalizeWritingKey, sameWritingAnswer } from '../src/domain/writing';
+import { applyQuizSent, pickQuizEntries, normalizeWritingKey, sameWritingAnswer, applyWritingResult, isWritingRetryDue } from '../src/domain/writing';
 import { buildMissions, summarize, computeStreak, lastDays, normalizeSettings, emptyDay, DEFAULT_SETTINGS, type DayRecord } from '../src/domain/missions';
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 
@@ -59,6 +59,8 @@ let writing: WritingEntry[] = [
 ].map(([text, korean, source], i) => ({
   pageId: id(100 + i), text, key: normalizeWritingKey(text), korean, source, order: i + 1, status: 'active', quizCount: i % 2,
   note: i === 1 ? "I'm appreciate → I appreciate (동사 원형)" : undefined, createdDate: addDays(today, -10),
+  // 두 번째 문장은 어제 틀려서 오늘 다시 쓸 문장 (다시 쓰기 미리보기)
+  ...(i === 1 ? { box: 1, nextReview: today, missCount: 1, lastAttempted: addDays(today, -1), lastResult: 'wrong' as const } : {}),
 }));
 const days = new Map<string, DayRecord>();
 for (const n of [1, 2, 3, 5, 6, 8, 9, 10, 11, 14, 20, 21, 22, 30]) days.set(addDays(today, -n), { ...emptyDay(addDays(today, -n)), done: 5, total: 5, complete: true });
@@ -69,7 +71,7 @@ const day = (): DayRecord => days.get(today) ?? emptyDay(today);
 function todayPayload() {
   const d = day();
   const due = pickDueEntries(vocab, today, 1e9);
-  const quizAll = pickQuizEntries(writing, 1e9);
+  const quizAll = pickQuizEntries(writing, 1e9, today);
   const missions = buildMissions(settings, d, {
     vocabDue: due.length,
     vocabReviewedToday: vocab.filter((e) => e.lastReviewed === today).length,
@@ -84,6 +86,7 @@ function todayPayload() {
     history: lastDays(today, 126).map((date) => ({ date, done: days.get(date)?.done ?? 0, total: days.get(date)?.total ?? 0, complete: Boolean(days.get(date)?.complete) })),
     settings, book: d.book, dueIds: due.map((e) => e.pageId),
     quizIds: quizAll.filter((e) => !d.writingIds.includes(e.pageId)).map((e) => e.pageId),
+    retryIds: quizAll.filter((e) => !d.writingIds.includes(e.pageId) && isWritingRetryDue(e, today)).map((e) => e.pageId),
     techIds: d.techIds,
   };
 }
@@ -123,17 +126,26 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
     case 'POST /api/vocab/delete': vocab = vocab.filter((e) => e.pageId !== body.pageId); return [200, { ok: true, today: todayPayload() }];
     case 'POST /api/writing/attempt': {
       const e = w();
-      Object.assign(e, applyQuizSent(e, today));
+      const answer = String(body.answer ?? '');
+      const match = sameWritingAnswer(answer, e.text);
+      if (e.lastQuizzed !== today) Object.assign(e, applyQuizSent(e, today));
+      if (match || !answer.trim()) Object.assign(e, applyWritingResult(e, match, today) ?? {});
       const d = day();
       if (!d.writingIds.includes(e.pageId)) days.set(today, { ...d, writingIds: [...d.writingIds, e.pageId] });
-      return [200, { entry: e, match: sameWritingAnswer(body.answer ?? '', e.text), today: todayPayload() }];
+      return [200, { entry: e, match, today: todayPayload() }];
     }
     case 'POST /api/review': {
-      // 미리보기용 가짜 AI 피드백 — 실제로는 Bedrock이 답을 본다
+      // 미리보기용 가짜 AI 피드백 — 실제로는 Bedrock이 답을 본다.
+      // 정답 문장의 단어를 전부 쓰면 correct, 아니면 minor (다시 쓰기 흐름을 볼 수 있게)
       const answer = String(body.answer ?? '').trim();
+      const words = (s: string) => s.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+      const mine = new Set(words(answer));
+      const verdict = w() && words(w().text).every((x) => mine.has(x)) ? 'correct' : 'minor';
+      const entry = body.record === true && w() ? Object.assign(w(), applyWritingResult(w(), verdict === 'correct', today) ?? {}) : undefined;
       return [200, {
-        review: {
-          verdict: 'minor',
+        entry,
+        review: verdict === 'correct' ? { verdict, corrected: answer, korean: w()?.korean ?? '', fixes: [] } : {
+          verdict,
           corrected: w()?.text ?? answer,
           korean: w()?.korean ?? '',
           fixes: [{ from: answer.split(' ')[0] ?? '', to: (w()?.text ?? '').split(' ')[0] ?? '', why: '(미리보기) 주어가 3인칭 단수라 동사에 -s' }],

@@ -60,11 +60,11 @@ export const handler = async (event: WritingEvent = {}): Promise<WritingResult> 
 
   // 한국어가 있고 제외가 아닌 문장만 후보 (pickQuizEntries가 거른다)
   const candidates = await listWriting(table);
-  const picked = pickQuizEntries(candidates, cfg.writingQuizSize);
+  const picked = pickQuizEntries(candidates, cfg.writingQuizSize, today);
   const botToken = await getTelegramBotToken();
 
   if (picked.length > 0) {
-    for (const message of formatWritingQuiz(picked)) {
+    for (const message of formatWritingQuiz(picked, today)) {
       await sendMessage(botToken, cfg.telegramChatId, message, undefined, true);
     }
     await markSent(table, picked, today);

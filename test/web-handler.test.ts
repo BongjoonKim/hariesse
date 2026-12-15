@@ -33,11 +33,12 @@ jest.mock('../src/lib/config', () => ({
 }));
 jest.mock('../src/lib/dynamo', () => ({ getLearningProgress: async () => undefined }));
 const reviewCalls: unknown[] = [];
+const ai = { verdict: 'minor' };
 jest.mock('../src/lib/bedrock', () => ({
   enrichWriting: async () => ({ korean: '나는 간다.', corrected: 'I go.', note: '대문자' }),
   reviewSentence: async (_m: string, _r: string, input: { answer: string }) => {
     reviewCalls.push(input);
-    return { verdict: 'minor', corrected: 'I go.', korean: '나는 간다.', fixes: [{ from: 'goes', to: 'go', why: '1인칭' }] };
+    return { verdict: ai.verdict, corrected: 'I go.', korean: '나는 간다.', fixes: [{ from: 'goes', to: 'go', why: '1인칭' }] };
   },
 }));
 jest.mock('../src/lib/vocab-capture', () => ({
@@ -343,5 +344,52 @@ describe('AI 검수', () => {
     db.days.set(TODAY, { date: TODAY, writingIds: [], techIds: [], aiReviews: 150 });
     expect((await call('POST', '/api/review', { answer: 'I go.' }, { cookie })).status).toBe(429);
     expect(reviewCalls).toHaveLength(0);
+  });
+});
+
+describe('영작 다시 쓰기 (간격 반복)', () => {
+  beforeEach(() => {
+    ai.verdict = 'minor';
+    reviewCalls.length = 0;
+  });
+
+  it('AI가 틀렸다고 하면(record) 내일 다시 쓸 문장이 되고, 같은 날 다시 써서 맞혀도 일정은 그대로', async () => {
+    const cookie = await loginCookie();
+    await call('POST', '/api/writing/attempt', { pageId: id(101), answer: 'I write sentence one.' }, { cookie });
+    const first = await call('POST', '/api/review', { answer: 'I write sentence one.', pageId: id(101), record: true }, { cookie });
+    expect(first.data.entry).toMatchObject({ box: 1, nextReview: addDays(TODAY, 1), missCount: 1, lastResult: 'wrong' });
+
+    // 다시 쓰기: 출제 횟수는 한 번만, AI가 correct여도 오늘 첫 판정(틀림)이 남는다
+    ai.verdict = 'correct';
+    const again = await call('POST', '/api/writing/attempt', { pageId: id(101), answer: 'I wrote sentence 1 again.' }, { cookie });
+    expect(again.data.entry.quizCount).toBe(1);
+    const second = await call('POST', '/api/review', { answer: 'I wrote sentence 1 again.', pageId: id(101), record: true }, { cookie });
+    expect(second.data.review.verdict).toBe('correct');
+    expect(second.data.entry).toMatchObject({ box: 1, nextReview: addDays(TODAY, 1), lastResult: 'wrong' });
+  });
+
+  it('record 없이 부르면 판정만 하고 일정은 안 바꾼다 (앱·새 문장 검수)', async () => {
+    const cookie = await loginCookie();
+    const res = await call('POST', '/api/review', { answer: 'I write.', pageId: id(101) }, { cookie });
+    expect(res.data.entry).toBeUndefined();
+    expect(store.updates).toHaveLength(0);
+  });
+
+  it('정답과 같으면 맞음, 모르겠어요(빈 답)는 틀림으로 바로 반영 — AI를 부르지 않는다', async () => {
+    const cookie = await loginCookie();
+    const blank = await call('POST', '/api/writing/attempt', { pageId: id(102), answer: '' }, { cookie });
+    expect(blank.data.entry).toMatchObject({ box: 1, nextReview: addDays(TODAY, 1), lastResult: 'wrong' });
+    db.writing[0] = { ...db.writing[0], box: 1, nextReview: TODAY, lastAttempted: addDays(TODAY, -1) };
+    const same = await call('POST', '/api/writing/attempt', { pageId: id(101), answer: 'I wrote sentence 1' }, { cookie });
+    expect(same.data.entry).toMatchObject({ box: 2, nextReview: addDays(TODAY, 3), lastResult: 'correct' });
+    expect(reviewCalls).toHaveLength(0);
+  });
+
+  it('다시 쓸 날이 된 문장은 오늘 목록 맨 앞에 오고 retryIds로 따로 알려 준다', async () => {
+    db.writing = [sentence(1), sentence(2, { quizCount: 4, box: 1, nextReview: addDays(TODAY, -2) }), sentence(3, { box: 2, nextReview: addDays(TODAY, 2) })];
+    const cookie = await loginCookie();
+    const res = await call('GET', '/api/today', undefined, { cookie });
+    expect(res.data.quizIds).toEqual([id(102), id(101), id(103)]);
+    expect(res.data.retryIds).toEqual([id(102)]);
   });
 });

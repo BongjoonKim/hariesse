@@ -22,7 +22,16 @@ interface WriteSession {
   index: number;
   answer: string;
   result?: { match: boolean; entry: WritingEntry; ai?: SentenceReview | 'loading' | { error: string } };
-  matched: number;
+  /** 지금 문장을 몇 번째 쓰는지 (다시 쓰기마다 +1) */
+  tries: number;
+  /** 다시 쓸 때 보여 줄 힌트 — 지난 시도에서 AI가 짚은 이유만 (고친 답은 숨긴다) */
+  hints: string[];
+  /** 첫 시도에 맞힌 문장 수 */
+  firstTry: number;
+  /** 다시 써서 맞힌 문장 수 */
+  retried: number;
+  /** 시작할 때 '다시 쓸 날'이었던 문장 (지난번에 틀린 것) */
+  retryIds: Set<string>;
   busy: boolean;
 }
 
@@ -36,7 +45,19 @@ export function startReview(ids: string[], title: string): void {
 
 export function startWriting(ids: string[], title: string): void {
   if (ids.length === 0) return toast('연습할 문장이 없어요');
-  session = { kind: 'write', title, ids, index: 0, answer: '', matched: 0, busy: false };
+  session = {
+    kind: 'write',
+    title,
+    ids,
+    index: 0,
+    answer: '',
+    tries: 1,
+    hints: [],
+    firstTry: 0,
+    retried: 0,
+    retryIds: new Set(state.today?.retryIds ?? []),
+    busy: false,
+  };
   go('#/session');
 }
 
@@ -91,8 +112,9 @@ function finished(s: ReviewSession | WriteSession): Child {
     h(
       'p',
       { class: 'muted' },
-      s.kind === 'review' ? `알아요 ${s.know} · 몰라요 ${s.forgot}` : `${s.ids.length}문장 중 ${s.matched}문장을 맞게 썼어요`
+      s.kind === 'review' ? `알아요 ${s.know} · 몰라요 ${s.forgot}` : writeSummary(s)
     ),
+    s.kind === 'write' && s.ids.length - s.firstTry > 0 && h('p', { class: 'small muted' }, '🔁 한 번에 못 맞힌 문장은 내일 다시 나와요. 맞히면 3·7·14·30일 뒤로 점점 미뤄요.'),
     more > 0 && h('button', { class: 'btn ghost', onclick: () => startReview(state.today!.dueIds, '밀린 복습') }, `밀린 ${more}개 더 하기`),
     h('button', { class: 'btn', onclick: close }, '오늘로 돌아가기')
   );
@@ -160,6 +182,29 @@ async function answerReview(s: ReviewSession, entry: VocabEntry, result: 'know' 
 
 // ---------------------------------------------------------------- Writing 영작
 
+function writeSummary(s: WriteSession): string {
+  const parts = [`${s.ids.length}문장 중 한 번에 맞힌 것 ${s.firstTry}`];
+  if (s.retried) parts.push(`다시 써서 맞힌 것 ${s.retried}`);
+  return parts.join(' · ');
+}
+
+/** 이번 결과가 '맞음'인지: 정답과 같거나 AI가 correct. 아직 판정 중이면 undefined. */
+function passedOf(r: NonNullable<WriteSession['result']>, answer: string): boolean | undefined {
+  if (r.match) return true;
+  if (!answer.trim()) return false;
+  if (r.ai === undefined || r.ai === 'loading') return undefined;
+  if (!('verdict' in r.ai)) return undefined; // AI 오류 — 판정 못 함
+  return r.ai.verdict === 'correct';
+}
+
+/** 다시 쓸 날을 사람 말로 ("내일", "12월 18일") */
+function whenLabel(date: string, today: string | undefined): string {
+  const days = today ? Math.round((Date.parse(date) - Date.parse(today)) / 86400000) : NaN;
+  if (days === 1) return '내일';
+  const [, m, d] = date.split('-').map(Number);
+  return `${m}월 ${d}일`;
+}
+
 function writeCard(s: WriteSession): Child {
   const entry = writingById(s.ids[s.index]);
   if (!entry) {
@@ -170,14 +215,43 @@ function writeCard(s: WriteSession): Child {
     s.index++;
     s.answer = '';
     s.result = undefined;
+    s.tries = 1;
+    s.hints = [];
     rerender();
+  };
+  // 다시 쓰기: 정답·고친 문장은 숨기고 한국어 + AI가 짚은 이유만 힌트로 남긴다
+  const retry = () => {
+    const ai = s.result?.ai;
+    s.hints = typeof ai === 'object' && 'verdict' in ai ? ai.fixes.map((f) => f.why).filter(Boolean) : [];
+    s.tries++;
+    s.answer = '';
+    s.result = undefined;
+    rerender();
+    document.getElementById('answer')?.focus();
   };
   if (s.result) {
     const model = s.result.entry.text;
     const ai = s.result.ai;
     const aiCorrect = typeof ai === 'object' && 'verdict' in ai && ai.verdict === 'correct';
+    const passed = passedOf(s.result, s.answer);
     const diff = diffWords(s.answer, model);
-    const verdict = s.result.match ? '✅ 그대로 썼어요' : aiCorrect ? '✅ 맞게 썼어요 (표현은 달라요)' : s.answer.trim() ? '👀 비교해 보세요' : '정답';
+    const verdict = s.result.match
+      ? s.tries > 1 ? '✅ 다시 써서 맞혔어요' : '✅ 그대로 썼어요'
+      : aiCorrect
+        ? s.tries > 1 ? '✅ 다시 써서 맞혔어요 (표현은 달라요)' : '✅ 맞게 썼어요 (표현은 달라요)'
+        : s.answer.trim() ? '👀 비교해 보세요' : '정답';
+    const nextReview = s.result.entry.nextReview;
+    const schedule =
+      passed === undefined
+        ? undefined
+        : nextReview
+          ? `📅 ${whenLabel(nextReview, state.today?.date)} 다시 써 볼게요`
+          : passed && s.retryIds.has(entry.pageId)
+            ? '🎓 이 문장은 이제 다시 쓰기 목록에서 빠져요'
+            : undefined;
+    const last = s.index + 1 >= s.ids.length;
+    // 틀렸거나, AI 판정을 못 받았으면(오류) 다시 써 볼 수 있다
+    const canRetry = passed === false || (typeof ai === 'object' && !('verdict' in ai));
     return [
       top(s),
       h(
@@ -188,9 +262,21 @@ function writeCard(s: WriteSession): Child {
         h('div', { class: 'model', lang: 'en' }, diff.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), ' '])),
         s.answer.trim() && !s.result.match && h('div', { class: 'mine', lang: 'en' }, '내가 쓴 것: ', diff.mine.map((w) => [w.hit ? w.text : h('s', null, w.text), ' '])),
         ai && aiFeedback(ai, s.answer),
-        entry.note && h('div', { class: 'answer' }, h('div', { class: 'note' }, `📒 문장 메모: ${entry.note}`))
+        entry.note && h('div', { class: 'answer' }, h('div', { class: 'note' }, `📒 문장 메모: ${entry.note}`)),
+        schedule && h('div', { class: 'small muted' }, schedule)
       ),
-      h('button', { class: 'btn block', style: 'margin-top:16px', id: 'next', onclick: next }, s.index + 1 >= s.ids.length ? '끝내기' : '다음'),
+      canRetry
+        ? h(
+            'div',
+            { class: 'duo', style: 'margin-top:16px' },
+            h('button', { class: 'btn ghost', onclick: next }, last ? '끝내기' : '넘어가기'),
+            h('button', { class: 'btn', id: 'next', onclick: retry }, '✍️ 다시 쓰기')
+          )
+        : h(
+            'button',
+            { class: 'btn block', style: 'margin-top:16px', id: 'next', onclick: next },
+            last ? '끝내기' : '다음'
+          ),
     ];
   }
   const submit = async () => {
@@ -202,8 +288,8 @@ function writeCard(s: WriteSession): Child {
     if (res) {
       upsertWriting(res.entry);
       s.result = { match: res.match, entry: res.entry };
-      if (res.match) s.matched++;
-      // 그대로 쓰지 않았으면 AI가 틀린 곳과 더 나은 영작을 알려 준다 (빈 답 = 모르겠어요는 제외)
+      if (res.match) countPass(s);
+      // 그대로 쓰지 않았으면 AI가 판정하고 틀린 곳과 더 나은 영작을 알려 준다 (빈 답 = 모르겠어요는 제외)
       else if (s.answer.trim()) void askAi(s, s.result, entry.pageId);
     }
     rerender();
@@ -213,8 +299,17 @@ function writeCard(s: WriteSession): Child {
     h(
       'div',
       { class: 'card stack' },
-      entry.source && h('span', { class: 'small muted' }, entry.source),
+      (entry.source || s.retryIds.has(entry.pageId) || s.tries > 1) &&
+        h(
+          'span',
+          { class: 'small muted' },
+          [s.tries > 1 ? `✍️ ${s.tries}번째 시도` : s.retryIds.has(entry.pageId) ? '🔁 지난번에 틀린 문장' : '', entry.source]
+            .filter(Boolean)
+            .join(' · ')
+        ),
       h('div', { class: 'prompt' }, entry.korean),
+      s.hints.length > 0 &&
+        h('ul', { class: 'fixes small' }, s.hints.map((why) => h('li', null, `💡 ${why}`))),
       h('textarea', {
         id: 'answer',
         lang: 'en',
@@ -252,14 +347,24 @@ function writeCard(s: WriteSession): Child {
 async function askAi(s: WriteSession, result: NonNullable<WriteSession['result']>, pageId: string): Promise<void> {
   result.ai = 'loading';
   try {
-    const res = await api<ReviewPayload>('/review', { pageId, answer: s.answer });
+    // record: 판정을 다시 쓰기 일정에 반영한다 (그날의 첫 판정만 — 서버가 정한다)
+    const res = await api<ReviewPayload>('/review', { pageId, answer: s.answer, record: true });
     result.ai = res.review;
-    if (res.review.verdict === 'correct') s.matched++;
+    if (res.entry) {
+      upsertWriting(res.entry);
+      result.entry = res.entry;
+    }
+    if (res.review.verdict === 'correct') countPass(s);
   } catch (err) {
     result.ai = { error: (err as Error).message };
   }
   // 그 사이 다음 문제로 넘어갔으면 화면을 다시 그리지 않는다
   if (s.result === result) rerender();
+}
+
+function countPass(s: WriteSession): void {
+  if (s.tries > 1) s.retried++;
+  else s.firstTry++;
 }
 
 const VERDICT_LABEL: Record<SentenceReview['verdict'], string> = {
@@ -346,7 +451,10 @@ export function diffWords(mine: string, model: string): { mine: { text: string; 
 export function sessionKey(e: KeyboardEvent): void {
   if (!session || !location.hash.startsWith('#/session') || session.index >= session.ids.length) return;
   if (session.kind === 'write') {
-    if (session.result && e.key === 'Enter') document.getElementById('next')?.click();
+    if (session.result && e.key === 'Enter') {
+      e.preventDefault(); // 다시 쓰기로 입력칸에 포커스가 가도 줄바꿈이 들어가지 않게
+      document.getElementById('next')?.click();
+    }
     return;
   }
   const entry = vocabById(session.ids[session.index]);
