@@ -28,7 +28,7 @@
 >   **미확인**: 실제 Bedrock 판정으로 다시 쓰기, 다음 날 다시 나오는지(배포 후 하루 지나 봐야 한다), Telegram 출제의 🔁 표시.
 > - **앱(hariesse-ios)**: 아직 안 바꿨다. 앱 영작도 반복에 넣으려면 `/api/review` 호출에 `record: true`를 붙이고, 틀리면 다시 쓰기 화면을 만들면 된다.
 
-> ✍️ **2026-12-15 영작 피드백 강화 + 애매한 띄어쓰기 무시 (사용자 요청) — develop PR, Prod 미반영.**
+> ✍️ **2026-12-15 영작 피드백 강화 + 애매한 띄어쓰기 무시 (사용자 요청) — 2026-12-15 Prod 배포 완료(#41·#42).**
 > - **띄어쓰기 무시**: `8:30PM`처럼 띄어쓰기만 다른 답을 틀렸다고 하지 않는다. 웹 `/api/writing/attempt`의 일치 판정은 `sameWritingAnswer`
 >   (띄어쓰기·문장부호·대소문자 무시), 화면 비교(`diffWords`)는 띄어쓰기만 다른 두 단어를 한 덩어리로 본다. Writing 교정(`detectWritingCorrection`)도 띄어쓰기만 다르면 문장을 안 바꾸고,
 >   교정·검수 프롬프트에 "8:30PM/8:30 PM, a.m./AM, e-mail/email, 축약형은 오류가 아니다"를 넣었다.
@@ -37,6 +37,8 @@
 > - **모델**: Writing 교정·검수만 SSM `/hariesse/writing-model-id`(없으면 `global.anthropic.claude-opus-5-5`)를 쓴다. 다이제스트 등은 `bedrock-model-id`(Sonnet 4.5) 그대로.
 >   Opus 5.x는 응답 앞에 thinking 블록을 줄 수 있어 `invokeClaude`가 text 블록을 모두 이어 붙이게 고쳤다(`responseText`). 로컬에서 Opus 5.5로 실제 호출해 판정 2~6초 확인.
 > - iOS 앱(`hariesse-ios`)의 `SentenceReview`는 새 필드(`better`·`betterWhy`)를 아직 안 보여 준다(디코딩은 그대로 된다).
+> - **배포 확인(2026-12-15)**: Deploy 워크플로 성공, HariesseWeb·Pipeline·DesignPipeline UPDATE_COMPLETE, 운영 `app.js`에 AI 피드백 카드 포함. SSM `writing-model-id`는 만들지 않았다(코드 기본값 Opus 5.5).
+>   **운영 웹에서 로그인 후 실제 영작 → AI 피드백이 뜨는지(WebFn 역할로 Opus 5.5 호출)는 미확인** — 첫 영작 때 확인할 것.
 
 > 🏠 **2026-12-15 웹을 아이폰 홈 화면 아이콘으로 (사용자 결정): App Store·TestFlight 배포는 나중으로 미루고, 당분간은 Safari "홈 화면에 추가"로 쓴다.**
 > `web/public`에 `apple-touch-icon.png`(180)·`icon-192/512.png`·`manifest.json` 추가, `index.html`에 링크. 아이콘은 파비콘과 같은 초록 H.
