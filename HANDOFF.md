@@ -39,7 +39,9 @@
 >   절차 3: `import-notion-to-study.ts` dry-run → 가져올 것 0행(Notion 237/71행 vs 테이블 236/70행 — 차이 1행씩은 제목이 빈 행으로 보임, 스크립트가 뺀다. 직접 열어 확인하지는 않음).
 >   확인한 것: 옛 `{"type":"sync"}` invoke는 400 "HTTP 요청만 받아요"로 거절, 웹 `/` 200, 토큰 없는 `/api/today`·`/api/review`·`/api/session/refresh` 401, VocabFn·WritingFn에 `STUDY_TABLE` 환경변수,
 >   WritingFn `{"enrichOnly":true}` → `{"enriched":0}`, 스케줄 4개(22·11·12·03 UTC) ENABLED, 30분 동기화 규칙 없음.
->   **아직 확인 못 한 것(절차 4, 사용자 폰·로그인 필요)**: Telegram 표현 저장 → 카드 + 웹 단어장 / `/review` 버튼 → 웹 박스 / `/writing` / 웹 수정·삭제 / 앱 토큰 로그인(`client:"app"`)과 CloudFront의 `Authorization` 전달 / `/api/review` 판정 품질.
+>   **절차 4 — 사용자 확인 완료(2026-12-15, 폰·웹)**: Telegram 표현 저장 → 웹 단어장에 바로 보임 / `/review` 알아요·몰라요 → 웹 박스 반영 / `/writing` 5문장 출제 / 웹 단어장 탭에서 표현 수정·삭제.
+>   (수정·삭제는 "오늘" 탭 등록 결과 줄이 아니라 단어장 탭에서 표현을 눌러야 나온다 — 사용자가 처음에 못 찾음.)
+>   **아직 확인 못 한 것**: 21:00 정기 복습 발송, 앱 토큰 로그인(`client:"app"`)과 CloudFront의 `Authorization` 전달, `/api/review` 판정 품질, iOS Release 빌드의 운영 서버 연결.
 > - **앱 리포 (2026-12-15)**: `https://github.com/BongjoonKim/hariesse-ios` (`develop`). 로그인 + TOEFL 탭(해석·영작·말하기·새 문장·내 문장·기록) 첫 골격을 올림. 시뮬레이터 + 가짜 백엔드로만 확인했다.
 >   #33·#34는 2026-12-15 Prod에 배포됐다(앱용 토큰·`/api/review`) — Release 빌드로 운영 서버 연결은 아직 안 해 봄. 상태·규칙은 그 리포의 `CLAUDE.md`.
 > - 시안: Claude 디자인 캔버스 "hariesse 앱 디자인"(`https://claude.ai/artifact/5RXB4c4M4zdmrgGFQZCuer`, 소유자만 열림). 룩은 웹과 같은 밝은 종이색 + 초록(nadeliv 다크 세이지 아님), 영어는 세리프.
