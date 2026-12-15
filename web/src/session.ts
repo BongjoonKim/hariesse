@@ -1,6 +1,7 @@
 import { h, type Child } from './dom';
 import { act, api, go, rerender, state, toast, upsertVocab, upsertWriting, vocabById, writingById } from './app';
 import type { ReviewPayload, SentenceReview, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
+import { diffEdits, diffWords, type DiffOp } from '../../src/domain/text-diff';
 
 /** 문제 풀이 화면 — 단어 복습(플래시카드)과 Writing 영작. 한 번에 하나만 진행한다. */
 
@@ -367,6 +368,18 @@ function countPass(s: WriteSession): void {
   else s.firstTry++;
 }
 
+/** 내 문장 그대로 두고 고칠 단어는 빨간 줄, 단어가 빠진 자리는 ‸ 표시. */
+function mineWithMistakes(edits: DiffOp[]): Child[] {
+  const out: Child[] = [];
+  edits.forEach((o, k) => {
+    if (o.op === 'same') out.push(o.text, ' ');
+    else if (o.op === 'del') out.push(h('mark', { class: 'bad' }, o.text), ' ');
+    // 바뀐 구간에 내가 쓴 말 없이 고친 말만 있으면 = 빠뜨린 자리
+    else if (edits[k - 1]?.op !== 'del' && edits[k - 1]?.op !== 'ins') out.push(h('span', { class: 'miss', title: '여기에 빠진 말이 있어요' }, '‸'), ' ');
+  });
+  return out;
+}
+
 const VERDICT_LABEL: Record<SentenceReview['verdict'], string> = {
   correct: '✅ 맞아요',
   minor: '✏️ 거의 맞아요',
@@ -376,12 +389,21 @@ const VERDICT_LABEL: Record<SentenceReview['verdict'], string> = {
 function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: string): HTMLElement {
   if (ai === 'loading') return h('div', { class: 'ai-box muted small' }, '🤖 AI가 내 영작을 보는 중…');
   if (!('verdict' in ai)) return h('div', { class: 'ai-box muted small' }, `🤖 AI 피드백을 못 받았어요: ${ai.error}`);
-  const fixed = ai.verdict !== 'correct' && ai.corrected.trim() !== answer.trim() ? diffWords(answer, ai.corrected) : undefined;
+  const edits = ai.verdict !== 'correct' && ai.corrected.trim() !== answer.trim() ? diffEdits(answer, ai.corrected) : undefined;
   return h(
     'div',
     { class: 'ai-box' },
     h('div', { class: 'ai-head' }, h('b', null, '🤖 AI 피드백'), h('span', { class: `tag ${ai.verdict}` }, VERDICT_LABEL[ai.verdict])),
-    fixed && h('div', { class: 'ai-sec' }, h('div', { class: 'small muted' }, '내 문장을 고치면'), h('div', { class: 'model', lang: 'en' }, fixed.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), ' ']))),
+    edits &&
+      edits.some((o) => o.op !== 'same') &&
+      h(
+        'div',
+        { class: 'ai-sec' },
+        h('div', { class: 'small muted' }, '내 문장에서 틀린 곳'),
+        h('div', { class: 'model edits', lang: 'en' }, mineWithMistakes(edits)),
+        h('div', { class: 'small muted' }, '이렇게 고치면 돼요'),
+        h('div', { class: 'model', lang: 'en' }, edits.filter((o) => o.op !== 'del').map((o) => [o.op === 'ins' ? h('mark', null, o.text) : o.text, ' ']))
+      ),
     ai.fixes.length > 0 &&
       h(
         'ul',
@@ -405,46 +427,6 @@ function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: 
       ),
     ai.comment && h('div', { class: 'note' }, `📌 ${ai.comment}`)
   );
-}
-
-const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
-
-/** 띄어쓰기만 다른 두 단어(8:30 PM ↔ 8:30PM)를 한 덩어리로 합친다 — 애매한 띄어쓰기를 틀렸다고 표시하지 않게. */
-function joinSplit(tokens: string[], other: string[]): string[] {
-  const keys = new Set(other.map(norm));
-  const out: string[] = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    const n = tokens[i + 1];
-    if (n !== undefined && !keys.has(norm(t)) && keys.has(norm(t + n))) {
-      out.push(`${t} ${n}`);
-      i++;
-    } else out.push(t);
-  }
-  return out;
-}
-
-/** 단어 단위 비교 (LCS). model에서 hit=false = 내가 빠뜨리거나 다르게 쓴 단어, mine에서 hit=false = 정답에 없는 단어. */
-export function diffWords(mine: string, model: string): { mine: { text: string; hit: boolean }[]; model: { text: string; hit: boolean }[] } {
-  const rawA = mine.trim().split(/\s+/).filter(Boolean);
-  const b = joinSplit(model.trim().split(/\s+/).filter(Boolean), rawA);
-  const a = joinSplit(rawA, b);
-  const lcs = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i--) {
-    for (let j = b.length - 1; j >= 0; j--) {
-      lcs[i][j] = norm(a[i]) === norm(b[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
-    }
-  }
-  const hitA = new Array<boolean>(a.length).fill(false);
-  const hitB = new Array<boolean>(b.length).fill(false);
-  for (let i = 0, j = 0; i < a.length && j < b.length; ) {
-    if (norm(a[i]) === norm(b[j])) {
-      hitA[i++] = true;
-      hitB[j++] = true;
-    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
-    else j++;
-  }
-  return { mine: a.map((text, i) => ({ text, hit: hitA[i] })), model: b.map((text, i) => ({ text, hit: hitB[i] })) };
 }
 
 /** 복습 화면 단축키: Space/Enter = 뜻 보기, ←/1 = 몰라요, →/2 = 알아요. 영작 결과 화면에서는 Enter = 다음. */

@@ -2,6 +2,20 @@
 
 새 세션에서 이 프로젝트를 이어받기 위한 문서.
 
+> 🖍️ **2026-12-15 영작 AI 피드백에 "내 문장에서 틀린 곳" 표시 + 검수 Opus effort high (사용자 요청) — develop PR #49, Prod 미반영.**
+> 사용자 말: "영작 피드백 시에 내 문장과 어느 부분이 잘못되었는지 알려주는 것도 있으면 좋겠다."
+> - 웹 영작 AI 피드백(그대로 안 쓴 답, verdict ≠ correct)에 **내 문장**을 그대로 두고 고칠 단어는 빨간 취소선, 단어가 빠진 자리는 `‸`로 표시한 뒤
+>   바로 아래 "이렇게 고치면 돼요"(AI `corrected`, 바뀐 단어 강조). 전엔 고친 문장만 보여 줬다. 서버·API 변경 없음(프론트만).
+> - 비교는 순수함수 `src/domain/text-diff.ts`로 옮김 — `diffWords`(정답 비교, 대소문자·문장부호 무시, 기존 그대로) + `diffEdits`(AI 교정 비교, 대소문자·문장부호도 보이되 애매한 띄어쓰기 `8:30PM`/`8:30 PM`·`e-mail`/`email`은 무시).
+> - 검증: tsc, 단위테스트 278개(신규 `test/text-diff.test.ts`), 미리보기로 `i appreciate you prompt` → `i`·`you` 취소선 + 끝에 `‸` 확인. 실제 Bedrock 응답으로는 미확인.
+> - **AI 검수를 Opus `effort: high`로** (사용자 선택 — Fable 대신): `reviewSentence`가 `output_config.effort = 'high'`(`REVIEW_EFFORT`), `max_tokens` 3000 → 8000.
+>   전엔 effort를 안 줘서 Opus 5.5 기본값 medium이었다. Bedrock InvokeModel이 `output_config`를 받는 것 확인. 실제 호출 1회: 6.9초, 판정·fixes 정상.
+>   참고: 고친 문장이 이미 자연스러우면 `better`는 비어 있다(프롬프트 규칙 "corrected보다 실제로 나을 때만") — high로 바꿔도 이 규칙은 그대로.
+>   비용 계산(2026-12-15 CloudWatch: Opus 5.5 하루 14회, 1회 평균 입력 ~1.2K·출력 ~0.4K 토큰 → 1회 약 $0.013, 공시가 기준). high는 생각 토큰만큼 출력이 조금 늘어난다.
+> - **검토만 하고 미구현: "✨ 더 자연스러운 영작"만 Fable 모델로** (Fable 5.2 단가 = Opus 5.5의 2배, 추가 호출 1회 약 $0.02) — 서울 Bedrock에 `global.anthropic.claude-fable-5-2`가 ACTIVE지만 호출하면
+>   `data retention mode 'default' is not available for this model`. Fable은 계정(리전별) 데이터 보존 모드를 `aws_review`(또는 `provider_data_share`)로 바꿔야 쓸 수 있다
+>   (`bedrock:PutAccountDataRetention`, 로컬 AWS CLI가 옛 버전이라 현재 값도 못 읽었다). 프롬프트가 AWS 검토용으로 보존되는 설정이라 사용자 결정 대기.
+
 > 🔕 **2026-12-15 Telegram 단어장·Writing 중단 (사용자 결정): 복습·연습은 iOS 앱(`hariesse-ios`)이 하므로 Telegram 쪽을 없앴다 — develop PR, Prod 미반영.**
 > - **없앤 것**: 21:00 KST 단어 복습 퀴즈, 12:00 KST Writing 5문장 출제, `/review`·`/writing` 명령, Telegram 메시지로 표현 등록·뜻 수정·이어 붙이기(Bedrock 의도 분류·수정 프롬프트 포함),
 >   그에 딸린 코드(카드·퀴즈 포맷, Profile 테이블 `VOCAB`·`WRITING` 발송 상태, SSM `vocab-review-size`·`writing-quiz-size` 읽기)와 테스트.

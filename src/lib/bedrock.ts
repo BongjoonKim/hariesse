@@ -76,19 +76,29 @@ function extractJson(text: string): Curation {
   };
 }
 
+/** 생각의 깊이. 없으면 모델 기본값(Opus 5.5는 medium). effort를 받지 않는 옛 모델(Haiku 4.5 등)에는 주지 말 것 — 400. */
+export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+/** InvokeModel 요청 본문 (순수함수). */
+export function buildInvokeBody(system: string, user: string, maxTokens: number, effort?: Effort): Record<string, unknown> {
+  return {
+    anthropic_version: 'bedrock-2023-05-31',
+    max_tokens: maxTokens,
+    system,
+    messages: [{ role: 'user', content: user }],
+    ...(effort ? { output_config: { effort } } : {}),
+  };
+}
+
 async function invokeClaude(
   modelId: string,
   region: string,
   system: string,
   user: string,
-  maxTokens: number
+  maxTokens: number,
+  effort?: Effort
 ): Promise<string> {
-  const body = {
-    anthropic_version: 'bedrock-2023-05-31',
-    max_tokens: maxTokens,
-    system,
-    messages: [{ role: 'user', content: user }],
-  };
+  const body = buildInvokeBody(system, user, maxTokens, effort);
 
   const res = await getClient(region).send(
     new InvokeModelCommand({
@@ -380,8 +390,15 @@ export function parseSentenceReview(text: string, input: ReviewInput): SentenceR
   };
 }
 
+/**
+ * 검수는 깊게 생각시킨다 (사용자 결정 2026-12-15: "더 자연스러운 영작" 품질). Opus 5.5 기본 medium → high.
+ * Fable로 바꾸는 대신 고른 것 — Fable은 계정 데이터 보존 설정을 바꿔야 하고 단가가 2배라서.
+ */
+export const REVIEW_EFFORT: Effort = 'high';
+
 export async function reviewSentence(modelId: string, region: string, input: ReviewInput): Promise<SentenceReview> {
-  const raw = await invokeClaude(modelId, region, REVIEW_SYSTEM_PROMPT, buildReviewPrompt(input), 3000);
+  // 생각이 길어져도 JSON이 잘리지 않게 max_tokens에 여유를 둔다 (생각 토큰도 max_tokens 안에서 쓴다)
+  const raw = await invokeClaude(modelId, region, REVIEW_SYSTEM_PROMPT, buildReviewPrompt(input), 8000, REVIEW_EFFORT);
   return parseSentenceReview(raw, input);
 }
 
