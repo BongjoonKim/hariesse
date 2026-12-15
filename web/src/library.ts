@@ -268,11 +268,18 @@ function vocabSheet(pageId: string): Child {
 
 // ---------------------------------------------------------------- Writing 문장
 
+/** 출처 칩 대신 '다시 쓰기 일정이 있는 문장(틀린 적 있는 것)'만 보는 칩 */
+const RETRY_CHIP = '\u0000retry';
+
 function filterWriting(): WritingEntry[] {
   const q = ui.wq.trim().toLowerCase();
-  return (state.lib?.writing ?? []).filter(
-    (e) => (!ui.wSource || (e.source ?? '기타') === ui.wSource) && (!q || `${e.text}\n${e.korean ?? ''}`.toLowerCase().includes(q))
+  const list = (state.lib?.writing ?? []).filter(
+    (e) =>
+      (!ui.wSource || (ui.wSource === RETRY_CHIP ? Boolean(e.nextReview) : (e.source ?? '기타') === ui.wSource)) &&
+      (!q || `${e.text}\n${e.korean ?? ''}`.toLowerCase().includes(q))
   );
+  // 틀린 문장 칩은 다시 쓸 날이 가까운 순
+  return ui.wSource === RETRY_CHIP ? list.sort((a, b) => (a.nextReview! < b.nextReview! ? -1 : a.nextReview! > b.nextReview! ? 1 : 0)) : list;
 }
 
 export function writingView(): Child {
@@ -287,7 +294,7 @@ export function writingView(): Child {
     const rows: Child[] = [];
     let group = '';
     for (const e of current) {
-      const g = e.source ?? '기타';
+      const g = ui.wSource === RETRY_CHIP ? '🔁 틀린 문장 — 다시 쓸 날 순' : e.source ?? '기타';
       if (g !== group) rows.push(h('div', { class: 'group' }, (group = g)));
       rows.push(writingRow(e));
     }
@@ -296,6 +303,7 @@ export function writingView(): Child {
   refresh();
   const practice = () => {
     const ids = current.filter((e) => e.status !== 'excluded' && e.korean).map((e) => e.pageId);
+    if (ui.wSource === RETRY_CHIP) return startWriting(ids.slice(0, 10), '틀린 문장 다시 쓰기');
     // 덜 나온 문장부터 최대 10개
     const order = new Map((state.lib?.writing ?? []).map((e) => [e.pageId, e.quizCount]));
     startWriting(ids.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0)).slice(0, 10), '골라서 영작');
@@ -316,7 +324,7 @@ export function writingView(): Child {
     h(
       'div',
       { class: 'chips', style: 'margin-top:10px' },
-      ['', ...sources].map((s) =>
+      ['', ...(state.lib.writing.some((e) => e.nextReview) ? [RETRY_CHIP] : []), ...sources].map((s) =>
         h(
           'button',
           {
@@ -326,7 +334,7 @@ export function writingView(): Child {
               rerender();
             },
           },
-          s || '전체'
+          s === RETRY_CHIP ? '🔁 틀린 문장' : s || '전체'
         )
       )
     ),
@@ -364,7 +372,7 @@ function writingRow(e: WritingEntry): HTMLElement {
       },
     },
     h('span', { class: 't', style: 'font-weight:600' }, e.korean ?? '(한국어 채우는 중)'),
-    h('span', { class: 'badge' }, e.status === 'excluded' ? '제외' : `${e.quizCount}회`),
+    h('span', { class: 'badge' }, e.status === 'excluded' ? '제외' : e.nextReview ? `🔁 ${md(e.nextReview)}` : `${e.quizCount}회`),
     h('span', { class: 'm', lang: 'en' }, e.text)
   );
 }
@@ -384,7 +392,14 @@ function writingSheet(pageId: string): Child {
   const form = h('div', { class: 'stack' }, field('영어 문장', 'text', e.text, 3), field('한국어 (문제)', 'korean', e.korean, 2), field('메모', 'note', e.note, 3), field('출처', 'source', e.source));
   return sheet(
     h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'font-size:18px' }, '문장 고치기'), h('button', { class: 'x', 'aria-label': '닫기', onclick: closeSheet }, '✕')),
-    h('div', { class: 'small muted' }, `출제 ${e.quizCount}회`, e.lastQuizzed && ` · 마지막 ${md(e.lastQuizzed)}`),
+    h(
+      'div',
+      { class: 'small muted' },
+      `출제 ${e.quizCount}회`,
+      e.lastQuizzed && ` · 마지막 ${md(e.lastQuizzed)}`,
+      e.nextReview && ` · 🔁 다시 쓸 날 ${md(e.nextReview)}`,
+      e.missCount ? ` · 틀린 날 ${e.missCount}번` : ''
+    ),
     form,
     h(
       'div',

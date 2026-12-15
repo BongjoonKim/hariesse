@@ -194,6 +194,16 @@ export interface WritingEntry {
   /** KST YYYY-MM-DD */
   lastQuizzed?: string;
   createdDate?: string;
+  // ---- 다시 쓰기(간격 반복) — 영작을 틀린 적 있는 문장에만 생긴다 (src/domain/writing.ts applyWritingResult)
+  /** 1~5. 틀리면 1, 그날 첫 판정에 맞히면 +1 */
+  box?: number;
+  /** 다시 쓸 날 (KST YYYY-MM-DD). 없으면 평소 출제 순서대로 */
+  nextReview?: string;
+  /** 영작을 틀린 날 수 */
+  missCount?: number;
+  /** 마지막으로 판정을 받은 날 (KST) — 그날의 첫 판정만 일정에 반영하려고 */
+  lastAttempted?: string;
+  lastResult?: 'correct' | 'wrong';
 }
 
 /** Notion "TOEFL Vocab" DB 한 행. Notion이 원본 저장소다. */

@@ -19,8 +19,10 @@ export interface TodayPayload {
   book?: { done: boolean; memo?: string };
   /** 오늘 복습할 차례인 표현 (오래 밀린 순) */
   dueIds: string[];
-  /** Writing 출제 순서 (오늘 웹에서 이미 쓴 문장 제외, 덜 나온 것 먼저) */
+  /** Writing 출제 순서 (오늘 웹에서 이미 쓴 문장 제외, 다시 쓸 날이 된 문장 → 덜 나온 것 순) */
   quizIds: string[];
+  /** 그중 다시 쓸 날이 된 문장 (지난번에 틀린 것) — quizIds 앞부분과 같다 */
+  retryIds: string[];
   /** 오늘 읽음으로 표시한 글 */
   techIds: string[];
 }
@@ -61,6 +63,8 @@ export interface ReviewPayload {
   review: SentenceReview;
   /** 오늘 남은 AI 검수 횟수 */
   remaining: number;
+  /** `record: true`로 Writing 문장을 판정했을 때 — 다시 쓰기 일정이 반영된 문장 */
+  entry?: WritingEntry;
 }
 
 export type { SentenceReview, TechArticle, Mission, MissionSettings, DaySummary, VocabEntry, WritingEntry };

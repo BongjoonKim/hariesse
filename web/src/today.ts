@@ -86,7 +86,12 @@ function missionAction(m: Mission, t: TodayPayload): Child {
       return h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, onclick: startDueReview }, m.complete ? `밀린 ${t.dueIds.length}개 더 하기` : m.done ? '이어서 복습' : '복습 시작');
     case 'writing':
       if (t.quizIds.length === 0) return h('span', { class: 'small muted' }, m.goal ? '오늘은 모든 문장을 써 봤어요' : '문장 탭에서 먼저 등록해 주세요');
-      return h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, onclick: startDailyWriting }, m.complete ? '더 써 보기' : m.done ? '이어서 쓰기' : '영작 시작');
+      return h(
+        'span',
+        { class: 'row', style: 'gap:8px;align-items:center' },
+        t.retryIds.length > 0 && h('span', { class: 'small muted', title: '지난번에 틀려서 오늘 다시 쓸 문장' }, `🔁 ${t.retryIds.length}`),
+        h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, onclick: startDailyWriting }, m.complete ? '더 써 보기' : m.done ? '이어서 쓰기' : '영작 시작')
+      );
     case 'add':
       return addForm();
     case 'tech':
