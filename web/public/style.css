@@ -136,6 +136,8 @@ label.field { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color:
 .prompt { font-size: 20px; font-weight: 700; line-height: 1.5; }
 .model { font-size: 18px; line-height: 1.6; }
 .model mark { background: var(--flame-soft); color: var(--flame); border-radius: 4px; padding: 0 2px; }
+.model mark.bad { background: var(--bad-soft); color: var(--bad); text-decoration: line-through; text-decoration-thickness: 2px; }
+.model .miss { color: var(--bad); font-weight: 800; }
 .mine { color: var(--muted); }
 .mine s { color: var(--bad); }
 .verdict { font-weight: 800; }
