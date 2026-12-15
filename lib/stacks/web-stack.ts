@@ -187,7 +187,7 @@ export class WebStack extends cdk.Stack {
       destinationBucket: siteBucket,
       distribution,
       distributionPaths: ['/*'],
-      // 파일 이름에 해시를 안 붙이므로 브라우저는 매번 확인한다 (파일 3개, 변경 없으면 304)
+      // 파일 이름에 해시를 안 붙이므로 브라우저는 매번 확인한다 (파일 몇 개뿐, 변경 없으면 304)
       cacheControl: [s3deploy.CacheControl.noCache()],
       prune: true,
     });

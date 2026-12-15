@@ -160,7 +160,7 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
 }
 
 const dist = buildWebAssets();
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.json': 'application/json; charset=utf-8' };
 
 http
   .createServer((req, res) => {
