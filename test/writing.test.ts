@@ -2,6 +2,7 @@ import {
   normalizeWritingKey,
   needsWritingEnrichment,
   detectWritingCorrection,
+  sameWritingAnswer,
   fillWritingFromEnrichment,
   applyWritingEnrichment,
   pickQuizEntries,
@@ -216,5 +217,27 @@ describe('Bedrock Writing 응답', () => {
   test('프롬프트에 사용자가 적은 한국어가 들어간다', () => {
     expect(buildWritingPrompt('Hi', '안녕')).toContain('안녕');
     expect(buildWritingPrompt('Hi')).not.toContain('사용자가 적은');
+  });
+});
+
+describe('sameWritingAnswer', () => {
+  test('띄어쓰기·문장부호·대소문자 차이는 같은 답 (8:30PM / 8:30 PM.)', () => {
+    expect(sameWritingAnswer('I have a dance class at 8:30PM', 'I have a dance class at 8:30 PM.')).toBe(true);
+    expect(sameWritingAnswer('please e-mail me', 'Please email me.')).toBe(true);
+    expect(sameWritingAnswer('I’m late', "i'm late.")).toBe(true);
+  });
+  test('단어가 다르거나 빈 답이면 false', () => {
+    expect(sameWritingAnswer('I have an dance class', 'I have a dance class.')).toBe(false);
+    expect(sameWritingAnswer('', '')).toBe(false);
+    expect(sameWritingAnswer('  ...  ', '.')).toBe(false);
+  });
+});
+
+describe('detectWritingCorrection — 띄어쓰기', () => {
+  test('띄어쓰기만 다르면 고친 것으로 치지 않는다', () => {
+    expect(detectWritingCorrection('Class is at 8:30PM.', 'Class is at 8:30 PM.')).toBeUndefined();
+  });
+  test('다른 교정과 같이 오면 그대로 반영', () => {
+    expect(detectWritingCorrection('I have an dance class at 8:30PM', 'I have a dance class at 8:30 PM.')).toBe('I have a dance class at 8:30 PM.');
   });
 });

@@ -38,7 +38,25 @@ export function needsWritingEnrichment(entry: Pick<WritingEntry, 'text' | 'statu
 export function detectWritingCorrection(text: string, corrected: string | undefined): string | undefined {
   const c = corrected?.trim();
   if (!c || c === text.trim()) return undefined;
+  // 띄어쓰기만 다른 것(8:30PM ↔ 8:30 PM)은 애매한 표기 차이라 고친 것으로 치지 않는다 (사용자 결정 2026-12-15)
+  if (withoutSpaces(c) === withoutSpaces(text)) return undefined;
   return c;
+}
+
+const withoutSpaces = (s: string) => s.replace(/\s+/g, '');
+
+/** 비교용 키: 소문자, 따옴표 통일, 영문·숫자·아포스트로피만 남긴다 — 띄어쓰기·문장부호·대소문자는 보지 않는다. */
+function answerKey(s: string): string {
+  return s.toLowerCase().replace(/[‘’`]/g, "'").replace(/[^a-z0-9']/g, '');
+}
+
+/**
+ * 영작 답이 정답 문장과 같은지. 대소문자·문장부호·띄어쓰기 차이(8:30PM / 8:30 PM, e-mail / email)는 무시한다 —
+ * 애매한 표기 차이로 '틀렸다'고 하지 않기 위해서다(사용자 결정 2026-12-15). 빈 답은 false. 순수함수.
+ */
+export function sameWritingAnswer(answer: string, model: string): boolean {
+  const a = answerKey(answer);
+  return a !== '' && a === answerKey(model);
 }
 
 export type WritingEnrichedFields = Pick<WritingEntry, 'korean' | 'note'>;

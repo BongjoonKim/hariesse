@@ -2,6 +2,16 @@
 
 새 세션에서 이 프로젝트를 이어받기 위한 문서.
 
+> ✍️ **2026-12-15 영작 피드백 강화 + 애매한 띄어쓰기 무시 (사용자 요청) — develop PR, Prod 미반영.**
+> - **띄어쓰기 무시**: `8:30PM`처럼 띄어쓰기만 다른 답을 틀렸다고 하지 않는다. 웹 `/api/writing/attempt`의 일치 판정은 `sameWritingAnswer`
+>   (띄어쓰기·문장부호·대소문자 무시), 화면 비교(`diffWords`)는 띄어쓰기만 다른 두 단어를 한 덩어리로 본다. Writing 교정(`detectWritingCorrection`)도 띄어쓰기만 다르면 문장을 안 바꾸고,
+>   교정·검수 프롬프트에 "8:30PM/8:30 PM, a.m./AM, e-mail/email, 축약형은 오류가 아니다"를 넣었다.
+> - **영작 AI 피드백**: 웹 영작에서 그대로 쓰지 않은 답은 자동으로 `/api/review`를 불러 판정·고친 문장(diff)·틀린 곳마다 이유·**더 자연스러운 영작(`better`+`betterWhy`)**·기억할 요점을 보여 준다.
+>   AI가 correct면 "맞게 썼어요"로 센다. 빈 답(모르겠어요)은 부르지 않는다(하루 150회 상한은 그대로).
+> - **모델**: Writing 교정·검수만 SSM `/hariesse/writing-model-id`(없으면 `global.anthropic.claude-opus-5-5`)를 쓴다. 다이제스트 등은 `bedrock-model-id`(Sonnet 4.5) 그대로.
+>   Opus 5.x는 응답 앞에 thinking 블록을 줄 수 있어 `invokeClaude`가 text 블록을 모두 이어 붙이게 고쳤다(`responseText`). 로컬에서 Opus 5.5로 실제 호출해 판정 2~6초 확인.
+> - iOS 앱(`hariesse-ios`)의 `SentenceReview`는 새 필드(`better`·`betterWhy`)를 아직 안 보여 준다(디코딩은 그대로 된다).
+
 > 🏠 **2026-12-15 웹을 아이폰 홈 화면 아이콘으로 (사용자 결정): App Store·TestFlight 배포는 나중으로 미루고, 당분간은 Safari "홈 화면에 추가"로 쓴다.**
 > `web/public`에 `apple-touch-icon.png`(180)·`icon-192/512.png`·`manifest.json` 추가, `index.html`에 링크. 아이콘은 파비콘과 같은 초록 H.
 > 홈 화면 앱은 Safari와 쿠키를 따로 쓰므로 처음 한 번 다시 로그인한다(세션 30일). iOS 앱(`hariesse-ios`)에는 아직 앱 아이콘이 없다 — 배포할 때 만들 것.
