@@ -195,14 +195,6 @@ export class PipelineStack extends cdk.Stack {
       new cdk.CfnOutput(this, 'WritingFunctionName', { value: writingFn.functionName });
     }
 
-    // ⚠️ 임시(2026-12-15): ApiStack이 예전에 VocabFn·WritingFn 이름·ARN을 import했다(Telegram 메시지 → 비동기 호출).
-    // import를 없앤 첫 배포에서 export까지 지우면 "Export ... in use" 로 Pipeline 업데이트가 실패하므로 한 번 더 남겨 둔다.
-    // 이 변경이 Prod에 배포된 뒤 다음 PR에서 아래 블록을 지울 것 (HANDOFF.md 참고).
-    for (const fn of studyFns) {
-      this.exportValue(fn.functionName);
-      this.exportValue(fn.functionArn);
-    }
-
     this.functions = allFns;
     this.stateMachine = stateMachine;
     this.learnFn = learnFn;

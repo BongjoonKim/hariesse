@@ -18,15 +18,21 @@
 >   `data retention mode 'default' is not available for this model`. Fable은 계정(리전별) 데이터 보존 모드를 `aws_review`(또는 `provider_data_share`)로 바꿔야 쓸 수 있다
 >   (`bedrock:PutAccountDataRetention`, 로컬 AWS CLI가 옛 버전이라 현재 값도 못 읽었다). 프롬프트가 AWS 검토용으로 보존되는 설정이라 사용자 결정 대기.
 
-> 🔕 **2026-12-15 Telegram 단어장·Writing 중단 (사용자 결정): 복습·연습은 iOS 앱(`hariesse-ios`)이 하므로 Telegram 쪽을 없앴다 — develop PR, Prod 미반영.**
+> 🔕 **2026-12-15 Telegram 단어장·Writing 중단 (사용자 결정): 복습·연습은 iOS 앱(`hariesse-ios`)이 하므로 Telegram 쪽을 없앴다 — 2026-12-15 Prod 배포 완료(#46·#48).**
 > - **없앤 것**: 21:00 KST 단어 복습 퀴즈, 12:00 KST Writing 5문장 출제, `/review`·`/writing` 명령, Telegram 메시지로 표현 등록·뜻 수정·이어 붙이기(Bedrock 의도 분류·수정 프롬프트 포함),
 >   그에 딸린 코드(카드·퀴즈 포맷, Profile 테이블 `VOCAB`·`WRITING` 발송 상태, SSM `vocab-review-size`·`writing-quiz-size` 읽기)와 테스트.
 > - **남긴 것**: 앱·웹 등록할 때 Bedrock이 실패한 행의 **빈 칸 채우기** — 사용자 선택으로 Telegram 발송 없이 매일 조용히 재시도한다.
 >   VocabFn = 04:00 KST(19:00 UTC), WritingFn = 04:10 KST(19:10 UTC). EventBridge 규칙 이름도 `DailyVocabEnrichSchedule`·`DailyWritingEnrichSchedule`로 바뀐다(옛 규칙 2개는 배포 때 지워진다).
 >   예전에 보낸 복습 카드의 `t1|` 버튼(알아요·몰라요·삭제)은 그대로 동작. 봇에 메시지를 보내면(내 채팅만) "앱(또는 웹)에서 등록해요" 한 줄 답장.
+> - **배포 기록 (2026-12-15, Mac 세션)**: #46 → develop, Prod PR #48 → `c8d2912`, Deploy 워크플로 성공(08:36~08:45Z, design 포함). HariesseApi UPDATE_COMPLETE(08:40Z).
+>   (그 뒤 다른 세션의 #49·#50이 10:50Z에 Prod 배포 — 이 변경을 포함한 위에 올라감.)
+>   확인한 것: EventBridge 규칙 = 22·11 UTC + `DailyVocabEnrichSchedule` 19:00·`DailyWritingEnrichSchedule` 19:10 UTC(ENABLED), 옛 21:00·12:00 규칙 없음.
+>   Feedback 환경변수에 `VOCAB_FUNCTION_NAME`·`WRITING_FUNCTION_NAME` 없음. VocabFn·WritingFn 빈 payload invoke → 둘 다 `{"enriched":0}`, 오류 없음.
+>   **아직 확인 못 한 것**: 봇에 메시지를 보내면 안내 한 줄이 오는지(사용자 확인), 오늘 21:00·내일 12:00에 아무것도 안 오는지.
+>   **임시 export 제거**: `pipeline-stack.ts`의 `exportValue` 4개를 지웠다(Api는 08:40Z 배포부터 import하지 않음 — `HariesseApi` 템플릿에 `HariessePipeline` import 없음 확인). develop PR, Prod 미반영.
 > - #43(영작 다시 쓰기, 바로 아래 블록)이 Telegram 12:00 출제에 넣은 `🔁` 표시도 출제와 같이 사라진다. 다시 쓰기 간격 반복 자체(웹 영작·`pickQuizEntries` 순서)는 그대로.
 > - ⚠️ **임시 export**: ApiStack이 예전에 VocabFn·WritingFn 이름·ARN을 import했다. 첫 배포에서 export까지 지우면 CloudFormation이 "Export in use"로 Pipeline 업데이트를 막으므로
->   `pipeline-stack.ts` 끝의 `this.exportValue(...)` 4개로 남겨 두었다(합성 결과 export 이름이 예전과 같은 것 확인). **이 변경이 Prod에 배포된 뒤 다음 PR에서 그 블록을 지울 것.**
+>   `pipeline-stack.ts` 끝의 `this.exportValue(...)` 4개로 남겨 두었다(합성 결과 export 이름이 예전과 같은 것 확인). → 배포 후 #52에서 지웠다(아래 배포 기록).
 > - 검증: tsc, 단위테스트 271개(develop의 #43 합친 뒤), `cdk synth`(기본)·`synth -c stage=design ...`. 템플릿 비교 — Pipeline: 옛 규칙 2개·EventInvokeConfig 2개 삭제, 새 규칙 2개 추가, export 그대로 / Api: Pipeline import 없음.
 >   **VocabFn·WritingFn·Feedback 핸들러는 단위테스트가 없다 — 배포 후 확인할 것**: `aws lambda invoke`로 VocabFn·WritingFn(빈 payload) → `{"enriched":N}`이고 Telegram 메시지가 안 오는지,
 >   봇에 아무 메시지나 보내 안내 한 줄이 오는지, 21:00·12:00에 아무것도 안 오는지. SSM `/hariesse/vocab-review-size`·`writing-quiz-size`는 지워도 된다(남겨도 무해).
