@@ -15,8 +15,6 @@ import * as acm from 'aws-cdk-lib/aws-certificatemanager';
 import * as route53 from 'aws-cdk-lib/aws-route53';
 import * as route53targets from 'aws-cdk-lib/aws-route53-targets';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
-import * as events from 'aws-cdk-lib/aws-events';
-import * as targets from 'aws-cdk-lib/aws-events-targets';
 import { ENV, configPrefix, secretNames } from '../../src/lib/constants';
 
 /** 사용자 도메인 연결 (cdk.json context `web`). 없으면 CloudFront 기본 주소(xxxx.cloudfront.net)만 쓴다. */
@@ -74,6 +72,8 @@ export function buildWebAssets(): string {
  */
 export class WebStack extends cdk.Stack {
   readonly webFn: lambda.IFunction;
+  /** 단어장·Writing 문장의 원본 테이블 — VocabFn·WritingFn·Feedback도 여기에 쓴다 (bin에서 넘긴다). */
+  readonly studyTable: dynamodb.Table;
 
   constructor(scope: Construct, id: string, props: WebStackProps) {
     super(scope, id, props);
@@ -125,12 +125,6 @@ export class WebStack extends cdk.Stack {
         resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter${prefix.ssm}/*`],
       })
     );
-    webFn.addToRolePolicy(
-      new iam.PolicyStatement({
-        actions: ['secretsmanager:GetSecretValue'],
-        resources: [`arn:aws:secretsmanager:${this.region}:${this.account}:secret:${SECRETS.NOTION_TOKEN}-*`],
-      })
-    );
     password.grantRead(webFn);
     webFn.addToRolePolicy(
       new iam.PolicyStatement({
@@ -142,14 +136,8 @@ export class WebStack extends cdk.Stack {
     articlesTable.grantReadData(webFn); // 오늘 다이제스트 글
     profileTable.grantReadData(webFn); // 학습 레슨 진도 (pk 'LEARNING')
 
-    // Notion → 사본 동기화. Telegram·Notion에서 바꾼 것이 웹에 보이기까지 최대 30분 (웹의 새로고침 버튼은 즉시).
+    // 30분마다 돌던 Notion → 사본 동기화는 없앴다 (2026-12-14: 학습 테이블이 원본. 동기화가 돌면 DB를 옛 Notion 내용으로 덮는다).
     webFn.configureAsyncInvoke({ retryAttempts: 0 });
-    new events.Rule(this, 'StudySyncSchedule', {
-      schedule: events.Schedule.rate(cdk.Duration.minutes(30)),
-      targets: [
-        new targets.LambdaFunction(webFn, { event: events.RuleTargetInput.fromObject({ type: 'sync' }), retryAttempts: 0 }),
-      ],
-    });
 
     // 인증은 핸들러의 세션 쿠키 검증 (Telegram webhook과 같은 방식 — Function URL 자체는 공개)
     const fnUrl = webFn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.NONE });
@@ -215,6 +203,7 @@ export class WebStack extends cdk.Stack {
     }
 
     this.webFn = webFn;
+    this.studyTable = studyTable;
     new cdk.CfnOutput(this, 'WebUrl', { value: `https://${domain?.domainName ?? distribution.distributionDomainName}` });
     new cdk.CfnOutput(this, 'DistributionDomain', { value: distribution.distributionDomainName });
     new cdk.CfnOutput(this, 'WebFunctionName', { value: webFn.functionName });

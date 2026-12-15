@@ -7,10 +7,9 @@ export interface State {
   today?: TodayPayload;
   lib?: LibraryPayload;
   tech?: TechPayload;
-  syncing: boolean;
 }
 
-export const state: State = { syncing: false };
+export const state: State = {};
 
 let renderFn: () => void = () => undefined;
 export function setRenderer(fn: () => void): void {
@@ -98,9 +97,6 @@ export function removeVocab(id: string): void {
   if (state.lib) state.lib.vocab = state.lib.vocab.filter((e) => e.pageId !== id);
 }
 
-/** 사본이 이보다 오래됐으면 화면을 열 때 Notion에서 다시 받아 온다 (Telegram·Notion에서 바꾼 것 반영). */
-const STALE_MS = 10 * 60 * 1000;
-
 export async function load(): Promise<void> {
   try {
     const [today, lib] = await Promise.all([api<TodayPayload>('/today'), api<LibraryPayload>('/library')]);
@@ -112,25 +108,6 @@ export async function load(): Promise<void> {
     else toast((err as Error).message);
   }
   rerender();
-  const syncedAt = state.today?.syncedAt;
-  if (state.authed && (!syncedAt || Date.now() - Date.parse(syncedAt) > STALE_MS)) void sync(true);
-}
-
-export async function sync(quiet = false): Promise<void> {
-  if (state.syncing) return;
-  state.syncing = true;
-  if (!quiet) rerender();
-  try {
-    const res = await api<{ today: TodayPayload; library: LibraryPayload }>('/sync', {});
-    state.today = res.today;
-    state.lib = res.library;
-    if (!quiet) toast('Notion과 맞췄어요');
-  } catch (err) {
-    if (!quiet) toast((err as Error).message);
-  }
-  state.syncing = false;
-  // 문제를 푸는 중에는 화면을 갈아엎지 않는다
-  if (!quiet || !location.hash.startsWith('#/session')) rerender();
 }
 
 export function go(hash: string): void {

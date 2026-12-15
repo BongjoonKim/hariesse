@@ -21,7 +21,7 @@ export const ENV = {
   VOCAB_FUNCTION_NAME: 'VOCAB_FUNCTION_NAME',
   /** Feedback Lambda → TOEFL Writing Lambda 비동기 호출용(/writing). 없으면 Writing 연습 꺼짐. */
   WRITING_FUNCTION_NAME: 'WRITING_FUNCTION_NAME',
-  /** 웹(WebFn)용 학습 미러 테이블 — Notion 단어장·Writing 사본 + 일별 미션 기록. */
+  /** 학습 테이블 — 단어장·Writing 문장의 원본 + 일별 미션 기록. WebFn·VocabFn·WritingFn·Feedback이 쓴다. 없으면 단어장·Writing 꺼짐. */
   STUDY_TABLE: 'STUDY_TABLE',
 } as const;
 

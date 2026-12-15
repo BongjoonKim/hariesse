@@ -12,9 +12,10 @@ import { decodeLessonCallback, applyLessonFeedback, initialProgress } from '../.
 import { decodeVocabCallback, pageIdFromReplyMarkup, applyReview, kstDate } from '../../domain/vocab';
 import { answerCallbackQuery, clearInlineKeyboard, sendReply } from '../../lib/telegram';
 import { upsertArticle } from '../../lib/notion';
-import { getVocabPage, updateVocabPage, archiveVocabPage } from '../../lib/notion-vocab';
+import { getEntry, updateEntry, trashEntry } from '../../lib/study-store';
 import { ENV } from '../../lib/constants';
 import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
+import type { VocabEntry } from '../../lib/types';
 import type { VocabEvent } from '../vocab';
 import type { WritingEvent } from '../writing';
 
@@ -289,20 +290,21 @@ async function handleVocabButton(
   };
 
   try {
-    const notionToken = await getNotionToken();
+    const table = process.env[ENV.STUDY_TABLE];
+    if (!table) throw new Error(`Missing env var: ${ENV.STUDY_TABLE}`);
     if (action === 'delete') {
-      await archiveVocabPage(notionToken, pageId);
+      await trashEntry(table, 'VOCAB', pageId);
       await clear();
-      return '🗑 삭제했어요 (Notion 휴지통에서 되살릴 수 있어요)';
+      return '🗑 삭제했어요';
     }
 
-    const entry = await getVocabPage(notionToken, pageId);
+    const entry = await getEntry<VocabEntry>(table, 'VOCAB', pageId);
     if (!entry) {
       await clear();
       return '삭제된 표현이에요';
     }
     const result = applyReview(entry, action, kstDate());
-    if (result.changed) await updateVocabPage(notionToken, pageId, result.fields);
+    if (result.changed) await updateEntry<VocabEntry>(table, 'VOCAB', pageId, result.fields);
     await clear();
     console.log(`vocab review: ${action} ${pageId} changed=${result.changed} box=${result.fields.box}`);
     return result.ack;

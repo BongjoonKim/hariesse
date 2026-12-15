@@ -42,6 +42,20 @@ const P = stackPrefix(stage);
 
 const data = new DataStack(app, `${P}Data`, { env });
 
+// 학습 테이블(단어장·Writing 원본)이 WebStack에 있어서 먼저 만든다 — Pipeline·Api가 그 테이블을 받아 쓴다.
+const webStack = web
+  ? new WebStack(app, `${P}Web`, {
+      env,
+      stage,
+      sourcesTable: data.sourcesTable,
+      articlesTable: data.articlesTable,
+      profileTable: data.profileTable,
+      rawBucket: data.rawBucket,
+      domain: webDomain,
+    })
+  : undefined;
+
+
 const pipeline = new PipelineStack(app, `${P}Pipeline`, {
   env,
   stage,
@@ -51,6 +65,7 @@ const pipeline = new PipelineStack(app, `${P}Pipeline`, {
   articlesTable: data.articlesTable,
   profileTable: data.profileTable,
   rawBucket: data.rawBucket,
+  studyTable: webStack?.studyTable,
 });
 
 const api = new ApiStack(app, `${P}Api`, {
@@ -62,19 +77,8 @@ const api = new ApiStack(app, `${P}Api`, {
   rawBucket: data.rawBucket,
   vocabFn: pipeline.vocabFn,
   writingFn: pipeline.writingFn,
+  studyTable: webStack?.studyTable,
 });
-
-if (web) {
-  new WebStack(app, `${P}Web`, {
-    env,
-    stage,
-    sourcesTable: data.sourcesTable,
-    articlesTable: data.articlesTable,
-    profileTable: data.profileTable,
-    rawBucket: data.rawBucket,
-    domain: webDomain,
-  });
-}
 
 if (operator) {
   if (!stage) throw new Error('-c operator=true 는 -c stage=<name> 과 함께 써야 한다 (내 기본 배포에는 운영자 사용자를 만들지 않는다)');

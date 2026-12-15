@@ -234,12 +234,12 @@ function vocabSheet(pageId: string): Child {
         'div',
         { class: 'duo' },
         h('button', { class: 'btn ghost', onclick: () => ((ui.editing = false), rerender()) }, '취소'),
-        h('button', { class: 'btn', onclick: () => void update({ fields: formValues(form) }, '고쳤어요 (Notion에도 반영)') }, '저장')
+        h('button', { class: 'btn', onclick: () => void update({ fields: formValues(form) }, '고쳤어요') }, '저장')
       )
     );
   }
   const remove = async () => {
-    if (!confirm(`"${e.text}"을(를) 삭제할까요?\nNotion 휴지통으로 이동합니다 (30일 안에 복구 가능).`)) return;
+    if (!confirm(`"${e.text}"을(를) 삭제할까요?`)) return;
     const res = await act('/vocab/delete', { pageId });
     if (res) {
       removeVocab(pageId);
@@ -393,7 +393,7 @@ function writingSheet(pageId: string): Child {
         ? h('button', { class: 'btn ghost sm', onclick: () => void update({ action: 'include' }, '다시 출제해요') }, '다시 출제')
         : h('button', { class: 'btn ghost sm', onclick: () => void update({ action: 'exclude' }, '출제에서 뺐어요') }, '출제에서 빼기'),
       h('span', { class: 'grow' }),
-      h('button', { class: 'btn sm', onclick: () => void update({ fields: formValues(form) }, '고쳤어요 (Notion에도 반영)') }, '저장')
+      h('button', { class: 'btn sm', onclick: () => void update({ fields: formValues(form) }, '고쳤어요') }, '저장')
     )
   );
 }

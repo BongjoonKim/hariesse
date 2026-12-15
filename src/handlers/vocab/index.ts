@@ -1,15 +1,8 @@
-import { getConfig, getTelegramBotToken, getNotionToken, type AppConfig } from '../../lib/config';
+import { getConfig, getTelegramBotToken, type AppConfig } from '../../lib/config';
 import { getVocabReviewState, updateVocabReviewState } from '../../lib/dynamo';
 import { reviseVocab, classifyVocabMessage } from '../../lib/bedrock';
 import { captureExpression, tryEnrich } from '../../lib/vocab-capture';
-import {
-  findVocabByKey,
-  getVocabPage,
-  updateVocabPage,
-  listVocabNeedingEnrichment,
-  listDueVocab,
-  type VocabFields,
-} from '../../lib/notion-vocab';
+import { findVocabByKey, getEntry, updateEntry, listVocab, type VocabFields } from '../../lib/study-store';
 import {
   sendMessage,
   sendReply,
@@ -41,13 +34,13 @@ import {
   BOX_INTERVAL_DAYS,
   type RevisedFields,
 } from '../../domain/vocab';
-import { DEFAULTS } from '../../lib/constants';
+import { DEFAULTS, ENV } from '../../lib/constants';
 import type { VocabEntry, VocabIntentResult } from '../../lib/types';
 
 /**
- * TOEFL 단어장 Lambda. 원본 저장소는 Notion "TOEFL Vocab" DB.
+ * TOEFL 단어장 Lambda. 원본 저장소는 학습 테이블(DynamoDB, pk='VOCAB') — 웹·앱과 같은 테이블이다 (2026-12-14까지는 Notion DB였다).
  * - capture: Feedback Lambda가 Telegram 메시지를 받아 비동기로 넘긴다 (Bedrock 호출이 webhook 응답을 막지 않게).
- *   한 줄 = 표현 1건 → 뜻·번역 채워서 Notion에 저장 → 카드로 답장. 이미 있는 표현이면 헷갈린 횟수 +1.
+ *   한 줄 = 표현 1건 → 뜻·번역 채워서 저장 → 카드로 답장. 이미 있는 표현이면 헷갈린 횟수 +1.
  *   입력에 확실한 오타가 있으면 Bedrock이 고친 철자로 저장한다 — 원문은 어디에도 남기지 않고 카드에만 "✏️ 철자 교정: a → b" 한 줄
  *   (고친 철자가 이미 있으면 그 카드의 헷갈린 횟수 +1). 수정·이어 붙이기 결과에도 같은 교정이 적용된다.
  * - 수정: 카드(저장·복습 메시지)에 답장으로 쓰거나, 답장 없이 한국어로 "~라는 뜻이야"라고 보내면
@@ -57,7 +50,7 @@ import type { VocabEntry, VocabIntentResult } from '../../lib/types';
  *   그 사이("아까 문장에 추가로 which offers …")만 Bedrock 분류(`classifyVocabMessage`)를 거친다.
  *   append는 대상 카드의 표현을 "기존 + 새 절"로 합치고 키를 다시 계산한 뒤 번역·예문을 다시 쓴다 (복습 상태 유지).
  * - review: 매일 21:00 KST (EventBridge) 또는 /review 명령.
- *   ① Notion에 직접 넣은 행 등 뜻이 빈 행을 채우고 ② 복습할 차례인 표현을 퀴즈로 보낸다.
+ *   ① 뜻 채우기에 실패했던 행을 채우고 ② 복습할 차례인 표현을 퀴즈로 보낸다.
  *   정기 실행은 같은 KST 날짜에 1번만 (Profile 테이블 pk='VOCAB'). `{"type":"review","force":true}`는 언제든.
  * - 비동기 재시도는 끈다(CDK retryAttempts 0) — 재시도되면 같은 표현이 '또 헷갈림'으로 집계된다.
  */
@@ -67,7 +60,7 @@ export type VocabEvent =
       type: 'capture';
       text: string;
       messageId?: number;
-      /** 사용자가 단어장 카드에 답장으로 보냈으면 그 카드의 Notion page id → 수정 요청 */
+      /** 사용자가 단어장 카드에 답장으로 보냈으면 그 카드의 id → 수정 요청 */
       replyToPageId?: string;
     }
   | { type: 'review'; force?: boolean }
@@ -97,11 +90,11 @@ export const handler = async (event: VocabEvent = {}): Promise<VocabResult> => {
 async function capture(cfg: AppConfig, text: string, messageId?: number, replyToPageId?: string): Promise<VocabResult> {
   const botToken = await getTelegramBotToken();
   const result: VocabResult = { type: 'capture', saved: 0, repeated: 0, corrected: 0, appended: 0, failed: 0 };
-  if (!cfg.vocabNotionDatabaseId) {
-    await sendReply(botToken, cfg.telegramChatId, '⚠️ 단어장 Notion DB가 아직 설정되지 않았어요.', messageId);
+  const table = process.env[ENV.STUDY_TABLE];
+  if (!table) {
+    await sendReply(botToken, cfg.telegramChatId, '⚠️ 단어장 저장소가 아직 준비되지 않았어요.', messageId);
     return { ...result, reason: 'no-database' };
   }
-  const notionToken = await getNotionToken();
   const today = kstDate();
 
   // 의도: 영어만 → 바로 저장(답장이면 수정). 한글이 섞였으면 빠른 경로(한글>영문 = 수정) 아니면 Bedrock 분류.
@@ -114,7 +107,7 @@ async function capture(cfg: AppConfig, text: string, messageId?: number, replyTo
       const state = await getVocabReviewState(cfg.profileTable);
       if (isWithinCorrectionWindow(state?.lastCaptureAt)) targetPageId = state?.lastCapturePageId;
     }
-    if (targetPageId) target = (await getVocabPage(notionToken, targetPageId)) ?? undefined;
+    if (targetPageId) target = await getEntry<VocabEntry>(table, 'VOCAB', targetPageId);
   }
   if (!decision) decision = await classify(cfg, text, target);
 
@@ -130,15 +123,15 @@ async function capture(cfg: AppConfig, text: string, messageId?: number, replyTo
     }
     const ok =
       decision.intent === 'append'
-        ? await append(cfg, notionToken, botToken, target, decision, messageId)
-        : await correct(cfg, notionToken, botToken, target, decision.instruction || text, messageId);
+        ? await append(cfg, table, botToken, target, decision, messageId)
+        : await correct(cfg, table, botToken, target, decision.instruction || text, messageId);
     if (ok) result[decision.intent === 'append' ? 'appended' : 'corrected']!++;
     else result.failed!++;
     return result;
   }
 
   let lastPageId: string | undefined;
-  const deps = { modelId: cfg.bedrockModelId, region: cfg.bedrockRegion, notionToken, databaseId: cfg.vocabNotionDatabaseId };
+  const deps = { modelId: cfg.bedrockModelId, region: cfg.bedrockRegion, table };
   for (const input of parseVocabMessage(decision.english)) {
     try {
       const out = await captureExpression(deps, input, today, 'telegram');
@@ -190,7 +183,7 @@ async function classify(cfg: AppConfig, text: string, target: VocabEntry | undef
  */
 async function append(
   cfg: AppConfig,
-  notionToken: string,
+  table: string,
   botToken: string,
   entry: VocabEntry,
   decision: VocabIntentResult,
@@ -207,7 +200,7 @@ async function append(
       await sendReply(botToken, cfg.telegramChatId, '➕ 이미 그 문장이 들어 있어요.', messageId);
       return false;
     }
-    const clash = await findVocabByKey(notionToken, cfg.vocabNotionDatabaseId, joined.key);
+    const clash = await findVocabByKey(table, joined.key);
     if (clash && clash.pageId !== entry.pageId) {
       await sendReply(botToken, cfg.telegramChatId, '➕ 이어 붙인 문장이 이미 다른 카드로 있어요.', messageId);
       return false;
@@ -222,14 +215,14 @@ async function append(
     let spelling = spellingOfRevision(joined.text, revised);
     if (!spelling) Object.assign(fields, joined);
     else {
-      const clash = await findVocabByKey(notionToken, cfg.vocabNotionDatabaseId, fields.key!);
+      const clash = await findVocabByKey(table, fields.key!);
       if (clash && clash.pageId !== entry.pageId) {
         // 고친 철자가 이미 다른 카드면 표현은 친 그대로 두고 번역만 반영
         Object.assign(fields, joined);
         spelling = undefined;
       }
     }
-    await updateVocabPage(notionToken, entry.pageId, fields);
+    await updateEntry<VocabEntry>(table, 'VOCAB', entry.pageId, fields);
     await rememberLastCapture(cfg, entry.pageId);
     const card = formatVocabCard({ ...entry, ...fields }, { repeated: false, appended: true, spelling: spelling?.label });
     await sendReply(botToken, cfg.telegramChatId, card, messageId, buildVocabSavedKeyboard(entry.pageId));
@@ -257,12 +250,12 @@ async function rememberLastCapture(cfg: AppConfig, pageId: string): Promise<void
 }
 
 /**
- * 수정 요청 반영: 현재 카드 + 요청을 Bedrock에 주고 다시 쓴 카드를 Notion에 덮어쓴다.
+ * 수정 요청 반영: 현재 카드 + 요청을 Bedrock에 주고 다시 쓴 카드로 덮어쓴다.
  * (enrich와 달리 사용자가 직접 고쳐 달라고 한 것이라 채워진 칸도 바꾼다. 복습 상태는 건드리지 않는다.)
  */
 async function correct(
   cfg: AppConfig,
-  notionToken: string,
+  table: string,
   botToken: string,
   entry: VocabEntry,
   instruction: string,
@@ -275,16 +268,16 @@ async function correct(
     fields.note = stripSpellingNote(fields.note);
     if (fields.key && fields.key !== entry.key) {
       // 고친 표현이 이미 다른 행에 있으면 표현은 그대로 두고 뜻만 고친다
-      const clash = await findVocabByKey(notionToken, cfg.vocabNotionDatabaseId, fields.key);
+      const clash = await findVocabByKey(table, fields.key);
       if (clash && clash.pageId !== pageId) {
         delete fields.text;
         delete fields.key;
         delete fields.kind;
       }
     }
-    // 요청과 무관하게 Bedrock이 확실한 오타를 고쳤으면 카드에 한 줄로 알린다 (Notion엔 교정본만 저장)
+    // 요청과 무관하게 Bedrock이 확실한 오타를 고쳤으면 카드에 한 줄로 알린다 (교정본만 저장한다)
     const spelling = spellingOfRevision(entry.text, fields)?.label;
-    await updateVocabPage(notionToken, pageId, fields);
+    await updateEntry<VocabEntry>(table, 'VOCAB', pageId, fields);
     await rememberLastCapture(cfg, pageId);
     const card = formatVocabCard({ ...entry, ...fields }, { repeated: false, corrected: true, spelling });
     await sendReply(botToken, cfg.telegramChatId, card, messageId, buildVocabSavedKeyboard(pageId));
@@ -304,8 +297,9 @@ async function correct(
 // ---------------------------------------------------------------- review
 
 async function review(cfg: AppConfig, force: boolean): Promise<VocabResult> {
-  if (!cfg.vocabNotionDatabaseId) {
-    console.log('vocab review: Notion DB 미설정 → 건너뜀');
+  const table = process.env[ENV.STUDY_TABLE];
+  if (!table) {
+    console.log('vocab review: 학습 테이블 미설정 → 건너뜀');
     return { type: 'review', sent: 0, reason: 'no-database' };
   }
   const today = kstDate();
@@ -319,11 +313,11 @@ async function review(cfg: AppConfig, force: boolean): Promise<VocabResult> {
     }
   }
 
-  const notionToken = await getNotionToken();
-  const enriched = await enrichPending(cfg, notionToken, today);
+  const enriched = await enrichPending(cfg, table, today);
 
-  const due = await listDueVocab(notionToken, cfg.vocabNotionDatabaseId, today, 100);
-  const picked = pickDueEntries(due, today, cfg.vocabReviewSize);
+  // 채운 결과까지 반영된 지금 상태에서 고른다
+  const due = pickDueEntries(await listVocab(table), today, Number.MAX_SAFE_INTEGER);
+  const picked = due.slice(0, cfg.vocabReviewSize);
   const botToken = await getTelegramBotToken();
 
   if (picked.length > 0) {
@@ -349,14 +343,16 @@ async function review(cfg: AppConfig, force: boolean): Promise<VocabResult> {
 }
 
 /**
- * Notion에 직접 넣은 행(상태 빈칸)과 뜻 채우기에 실패했던 행을 채운다.
- * 복습 일정이 없으면 추가일 다음 날로 잡아준다 (어제 넣은 단어는 오늘 바로 복습 대상).
- * 오타가 있으면 Telegram 저장과 똑같이 고친 철자로 표현을 바꾸고 메모에 원래 입력을 남긴다.
+ * 뜻 채우기에 실패했던 행(상태 '새로 추가')과 Notion 시절에 직접 넣어 상태가 빈 행을 채운다. 오래된 것부터 VOCAB_ENRICH_CAP건.
+ * 복습 일정이 없으면 추가일 다음 날로 잡아준다. 오타가 있으면 저장할 때와 똑같이 고친 철자로 표현을 바꾼다.
  */
-async function enrichPending(cfg: AppConfig, notionToken: string, today: string): Promise<number> {
+async function enrichPending(cfg: AppConfig, table: string, today: string): Promise<number> {
   let pending: VocabEntry[];
   try {
-    pending = await listVocabNeedingEnrichment(notionToken, cfg.vocabNotionDatabaseId, DEFAULTS.VOCAB_ENRICH_CAP);
+    pending = (await listVocab(table))
+      .filter((e) => e.text.trim() !== '' && (e.status === undefined || e.status === 'new'))
+      .sort((a, b) => ((a.createdDate ?? '') < (b.createdDate ?? '') ? -1 : 1))
+      .slice(0, DEFAULTS.VOCAB_ENRICH_CAP);
   } catch (err) {
     console.warn(`뜻 채울 행 조회 실패 (복습은 계속): ${(err as Error).message}`);
     return 0;
@@ -387,7 +383,7 @@ async function enrichPending(cfg: AppConfig, notionToken: string, today: string)
       });
     }
     try {
-      await updateVocabPage(notionToken, entry.pageId, fields);
+      await updateEntry<VocabEntry>(table, 'VOCAB', entry.pageId, fields);
       done++;
     } catch (err) {
       console.warn(`뜻 채우기 저장 실패 "${entry.text}": ${(err as Error).message}`);

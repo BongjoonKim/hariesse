@@ -23,7 +23,19 @@
 > - **백엔드 1차 (develop PR, Prod 미반영)**: ① 앱 토큰 — `/api/login` `client:"app"` → 본문 `{token, expiresAt}`, `Authorization: Bearer`/`x-hariesse-token` 인증, `POST /api/session/refresh`.
 >   ② `POST /api/review` `{answer, korean?, pageId?, spoken?}` → `{review:{verdict: correct|minor|wrong, corrected, korean, fixes[], comment?}, remaining}` (판정만, 저장 안 함, 하루 150회).
 >   검증: tsc, 단위테스트 275개. **배포 후 확인할 것**: CloudFront가 `Authorization` 헤더를 WebFn까지 넘기는지(안 넘기면 앱은 `x-hariesse-token`을 쓴다 — 둘 다 받게 해 둠), 실제 Bedrock 판정 품질.
->   **아직 안 한 것**: DB 원본 전환(VocabFn·WritingFn·웹 핸들러의 Notion 쓰기 제거, 30분 동기화 제거, 기존 행 옮기기), 말하기·해석 미션 집계, 본 문장 저장 API.
+>   **아직 안 한 것**: 말하기·해석 미션 집계, 본 문장(영어+해석) 저장 API, 앱(iOS) 자체.
+> - **백엔드 2차 — DB 원본 전환 (develop PR, Prod 미반영)**: 단어장·Writing의 원본 = 학습 테이블. `study-store.ts`에 원본 CRUD(`updateEntry`는 준 칸만 갱신, 삭제는 TRASH 파티션으로 이동, 새 id는 32자 hex).
+>   WebFn·VocabFn·WritingFn·Feedback이 전부 이 테이블에 쓴다(Notion 쓰기 제거). WebStack의 30분 동기화 스케줄·`/api/sync`·웹의 "지금 동기화" 제거. bin에서 WebStack을 먼저 만들고 `studyTable`을 Pipeline·Api에 넘긴다.
+>   검증: tsc, 단위테스트 277개, `cdk synth`·`synth:design`. **VocabFn·WritingFn 핸들러는 단위테스트가 없다 — 배포 후 Telegram으로 직접 확인해야 한다.**
+>   ⚠️ **Prod 머지(배포) 절차 — 순서대로**:
+>   1. 머지 직전에 지금 코드로 마지막 동기화: `aws lambda invoke --function-name <WebFn> --payload '{"type":"sync"}' --cli-binary-format raw-in-base64-out /dev/stdout` (Notion → 테이블. 배포 후에는 이 호출이 거절된다).
+>   2. develop → Prod 머지. 배포 순서는 CDK가 Web → Pipeline → Api로 잡는다(Web이 테이블 export를 먼저 만든다).
+>   3. 배포 후 `scripts/import-notion-to-study.ts`를 dry-run으로 돌려 1~2 사이에 Notion에만 생긴 행이 있는지 본다. 있으면 `--apply` (없는 id만 넣는다).
+>   4. 확인: Telegram에 영어 표현 보내기 → 카드 답장 + 웹 단어장에 바로 보이는지 / `/review` → 버튼(알아요·몰라요)이 웹 박스에 반영되는지 / `/writing` 출제 / 웹에서 표현 수정·삭제.
+>   5. 그 뒤로는 Notion "TOEFL Vocab"·"TOEFL Writing"에 적어도 반영되지 않는다(옛 원본, 보관용).
+>   되돌리려면: Prod를 이전 커밋으로 되돌려 배포하면 Notion 원본으로 돌아가지만, 전환 뒤 DB에만 쌓인 변경은 Notion에 없다 — 첫 동기화가 그 변경을 지운다. 되돌리기 전에 테이블을 백업할 것.
+> - **앱 리포 (2026-12-15)**: `https://github.com/BongjoonKim/hariesse-ios` (`develop`). 로그인 + TOEFL 탭(해석·영작·말하기·새 문장·내 문장·기록) 첫 골격을 올림. 시뮬레이터 + 가짜 백엔드로만 확인했다.
+>   앱이 운영 서버에 붙으려면 #33·#34가 Prod에 배포돼야 한다(앱용 토큰·`/api/review`). 상태·규칙은 그 리포의 `CLAUDE.md`.
 > - 시안: Claude 디자인 캔버스 "hariesse 앱 디자인"(`https://claude.ai/artifact/5RXB4c4M4zdmrgGFQZCuer`, 소유자만 열림). 룩은 웹과 같은 밝은 종이색 + 초록(nadeliv 다크 세이지 아님), 영어는 세리프.
 
 > 🌐 **2026-11-22 웹 "오늘의 미션" 증분 — 2026-11-22 배포 완료** (PR #26 → develop 095590c, Prod PR #28 → dd7d03a, Deploy 워크플로 성공).
