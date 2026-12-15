@@ -34,6 +34,8 @@
 >   4. 확인: Telegram에 영어 표현 보내기 → 카드 답장 + 웹 단어장에 바로 보이는지 / `/review` → 버튼(알아요·몰라요)이 웹 박스에 반영되는지 / `/writing` 출제 / 웹에서 표현 수정·삭제.
 >   5. 그 뒤로는 Notion "TOEFL Vocab"·"TOEFL Writing"에 적어도 반영되지 않는다(옛 원본, 보관용).
 >   되돌리려면: Prod를 이전 커밋으로 되돌려 배포하면 Notion 원본으로 돌아가지만, 전환 뒤 DB에만 쌓인 변경은 Notion에 없다 — 첫 동기화가 그 변경을 지운다. 되돌리기 전에 테이블을 백업할 것.
+> - **앱 리포 (2026-12-15)**: `https://github.com/BongjoonKim/hariesse-ios` (`develop`). 로그인 + TOEFL 탭(해석·영작·말하기·새 문장·내 문장·기록) 첫 골격을 올림. 시뮬레이터 + 가짜 백엔드로만 확인했다.
+>   앱이 운영 서버에 붙으려면 #33·#34가 Prod에 배포돼야 한다(앱용 토큰·`/api/review`). 상태·규칙은 그 리포의 `CLAUDE.md`.
 > - 시안: Claude 디자인 캔버스 "hariesse 앱 디자인"(`https://claude.ai/artifact/5RXB4c4M4zdmrgGFQZCuer`, 소유자만 열림). 룩은 웹과 같은 밝은 종이색 + 초록(nadeliv 다크 세이지 아님), 영어는 세리프.
 
 > 🌐 **2026-11-22 웹 "오늘의 미션" 증분 — 2026-11-22 배포 완료** (PR #26 → develop 095590c, Prod PR #28 → dd7d03a, Deploy 워크플로 성공).
