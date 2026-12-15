@@ -2,6 +2,7 @@ import { getConfig, getWebPassword, type AppConfig } from '../../lib/config';
 import { ENV } from '../../lib/constants';
 import { getLearningProgress } from '../../lib/dynamo';
 import { enrichWriting, reviewSentence } from '../../lib/bedrock';
+import { generateLangBatch, composeLangSentence, reviewLangSentence } from '../../lib/bedrock-lang';
 import { captureExpression } from '../../lib/vocab-capture';
 import {
   listVocab,
@@ -16,6 +17,8 @@ import {
   getMeta,
   putMeta,
   listDeliveredSince,
+  listLang,
+  createLang,
   type VocabFields,
   type WritingFields,
 } from '../../lib/study-store';
@@ -58,9 +61,32 @@ import {
   nextLoginState,
   type LoginState,
 } from '../../domain/web-auth';
+import {
+  GRAMMAR,
+  LANG_SPEC,
+  LANG_BATCH_SIZE,
+  LANG_GENERATE_DAILY_CAP,
+  LANG_ABOUT_MAX,
+  LANG_KOREAN_MAX,
+  isLang,
+  langPartition,
+  langMetaKey,
+  topicForToday,
+  generatedToday,
+  pickLangEntries,
+  isFreshOrDue,
+  sessionSize,
+  needsLangBatch,
+  sameLangAnswer,
+  koreanKey,
+  hasHangul,
+  type Lang,
+  type LangEntry,
+  type LangState,
+} from '../../domain/lang';
 import { CURRICULUM } from '../../domain/curriculum';
 import { findLesson } from '../../domain/learning';
-import type { AddOutcome, LibraryPayload, ReviewPayload, TechPayload, TodayPayload } from '../../lib/web-types';
+import type { AddOutcome, LangPayload, LibraryPayload, ReviewPayload, TechPayload, TodayPayload } from '../../lib/web-types';
 import type { VocabEntry, WritingEntry } from '../../lib/types';
 
 /**
@@ -135,6 +161,13 @@ export const handler = async (event: UrlEvent = {}): Promise<UrlResponse> => {
     const appToken = bearerToken(event.headers);
     if (!verifySession(sessionKey(password), appToken ?? cookies[SESSION_COOKIE], Date.now())) throw new HttpError(401, '로그인이 필요해요');
     if (method === 'POST' && !event.headers?.['x-hariesse']) throw new HttpError(403, '잘못된 요청이에요');
+
+    // 외국어 쓰기 연습 — /api/lang/<lang>[/<동작>]. 위의 세션·CSRF 검증을 지난 뒤다.
+    const langPath = /^\/api\/lang\/([a-z]{2})(?:\/([a-z]+))?$/.exec(path);
+    if (langPath) {
+      if (!isLang(langPath[1])) throw new HttpError(404, '아직 없는 언어예요');
+      return json(200, await langRoute(cfg, table, method, langPath[1], langPath[2] ?? '', body));
+    }
 
     const route = `${method} ${path}`;
     switch (route) {
@@ -456,6 +489,223 @@ async function review(cfg: AppConfig, table: string, body: Body): Promise<Review
     return { review: result, remaining, entry: updated };
   }
   return { review: result, remaining };
+}
+
+// ---------------------------------------------------------------- 외국어 쓰기 연습 (프랑스어)
+
+/** 하루에 등록할 수 있는 "하고 싶은 말" 수 — 등록마다 Bedrock 1회 */
+const LANG_ADD_DAILY_CAP = 20;
+/** 문제를 만들 때 겹치지 않게 알려 주는 최근 문제 수 */
+const LANG_RECENT = 40;
+
+function langGoal(settings: MissionSettings, lang: Lang): number {
+  switch (lang) {
+    case 'fr':
+      return settings.frenchGoal;
+  }
+}
+
+async function langRoute(cfg: AppConfig, table: string, method: string, lang: Lang, action: string, body: Body): Promise<unknown> {
+  switch (`${method} ${action}`) {
+    case 'GET ':
+      return langPayload(table, lang);
+    case 'POST prepare':
+      return prepareLang(cfg, table, lang);
+    case 'POST attempt':
+      return attemptLang(cfg, table, lang, body);
+    case 'POST review':
+      return reviewLang(cfg, table, lang, body);
+    case 'POST add':
+      return addLang(cfg, table, lang, body);
+    case 'POST profile':
+      return profileLang(table, lang, body);
+    case 'POST update':
+      return updateLang(table, lang, body);
+    default:
+      throw new HttpError(404, '없는 주소예요');
+  }
+}
+
+async function langPayload(table: string, lang: Lang): Promise<LangPayload> {
+  const date = kstDate();
+  const [entries, day, state, settings] = await Promise.all([
+    listLang(table, lang),
+    getDay(table, date),
+    getMeta<LangState>(table, langMetaKey(lang)),
+    loadSettings(table),
+  ]);
+  const attempted = new Set(day.langIds?.[lang] ?? []);
+  const queue = pickLangEntries(entries, date).filter((e) => !attempted.has(e.pageId));
+  return {
+    lang,
+    entries,
+    quizIds: queue.map((e) => e.pageId),
+    retryIds: queue.filter((e) => isWritingRetryDue(e, date)).map((e) => e.pageId),
+    doneToday: attempted.size,
+    goal: langGoal(settings, lang),
+    lesson: state?.lesson?.explain ? state.lesson : undefined,
+    about: state?.about,
+    canGenerate: generatedToday(state ?? {}, date) < LANG_GENERATE_DAILY_CAP,
+  };
+}
+
+/**
+ * 연습을 시작하기 전에 부른다. 바로 낼 문장(다시 쓸 날이 된 것 + 안 써 본 것)이 이번 분량보다 적으면 문제 한 묶음을 만든다 —
+ * 그날의 문법 주제 1개 + 일상 소개에 맞춘 문장·대화. 하루 `LANG_GENERATE_DAILY_CAP`번까지(만들 때마다 Bedrock 1회).
+ * 만들지 못해도 풀 문장이 남아 있으면 그걸로 연습한다.
+ */
+async function prepareLang(cfg: AppConfig, table: string, lang: Lang) {
+  const date = kstDate();
+  const [entries, day, state, settings] = await Promise.all([
+    listLang(table, lang),
+    getDay(table, date),
+    getMeta<LangState>(table, langMetaKey(lang)).then((s) => s ?? {}),
+    loadSettings(table),
+  ]);
+  const attempted = new Set(day.langIds?.[lang] ?? []);
+  const ready = entries.filter((e) => !attempted.has(e.pageId) && isFreshOrDue(e, date)).length;
+  const size = sessionSize(langGoal(settings, lang) || LANG_BATCH_SIZE, attempted.size);
+
+  let failed = false;
+  if (needsLangBatch(ready, size, generatedToday(state, date))) {
+    try {
+      await generateLang(cfg, table, lang, entries, state, date);
+    } catch (err) {
+      failed = true;
+      console.error(`lang ${lang} 문제 만들기 실패: ${(err as Error).stack ?? err}`);
+    }
+  }
+  const payload = await langPayload(table, lang);
+  if (payload.quizIds.length === 0) {
+    throw failed
+      ? new HttpError(502, '문제를 만들지 못했어요. 잠시 후 다시 해 주세요.')
+      : new HttpError(409, '오늘 낼 문제를 다 풀었어요. 하고 싶은 말을 직접 등록해 보세요.');
+  }
+  return { lang: payload, size };
+}
+
+async function generateLang(cfg: AppConfig, table: string, lang: Lang, entries: LangEntry[], state: LangState, date: string): Promise<void> {
+  const { topic, index, round, isNew } = topicForToday(state, GRAMMAR[lang], date);
+  const batch = await generateLangBatch(cfg.writingModelId, cfg.bedrockRegion, {
+    lang,
+    topic,
+    round,
+    about: state.about,
+    recent: entries.slice(-LANG_RECENT).map((e) => e.korean ?? '').filter(Boolean),
+    count: LANG_BATCH_SIZE,
+    withLesson: isNew || !state.lesson?.explain,
+  });
+  const known = new Set(entries.map((e) => koreanKey(e.korean ?? '')));
+  for (const item of batch.items) {
+    const key = koreanKey(item.korean);
+    if (known.has(key)) continue;
+    known.add(key);
+    await createLang(
+      table,
+      lang,
+      { text: item.answer, korean: item.korean, note: item.note, context: item.context, contextKo: item.contextKo, grammar: topic.id, origin: 'ai', source: topic.title },
+      date
+    );
+  }
+  // 문제를 만드는 동안 일상 소개가 바뀌었을 수 있어 다시 읽고 진도만 고친다
+  const latest = (await getMeta<LangState>(table, langMetaKey(lang))) ?? {};
+  const kept = isNew ? undefined : state.lesson;
+  await putMeta(table, langMetaKey(lang), {
+    ...latest,
+    topicIndex: index,
+    lesson: {
+      date,
+      topicId: topic.id,
+      title: topic.title,
+      explain: batch.lesson?.explain ?? kept?.explain ?? '',
+      examples: batch.lesson?.examples ?? kept?.examples ?? [],
+    },
+    generated: { date, count: generatedToday(latest, date) + 1 },
+  });
+}
+
+async function getLangEntry(table: string, lang: Lang, body: Body): Promise<LangEntry> {
+  const entry = await getEntry<LangEntry>(table, langPartition(lang), pageIdOf(body));
+  if (!entry) throw new HttpError(404, '없는 문장이에요');
+  return entry;
+}
+
+/** 쓰기 1회 — Writing 영작(`attemptWriting`)과 같은 규칙. 모범 문장과 같으면(악센트·문장부호 차이 포함) 맞음, 빈 답은 틀림. */
+async function attemptLang(cfg: AppConfig, table: string, lang: Lang, body: Body) {
+  const entry = await getLangEntry(table, lang, body);
+  const answer = typeof body.answer === 'string' ? body.answer : '';
+  const date = kstDate();
+  const match = sameLangAnswer(answer, entry.text);
+  const sent = entry.lastQuizzed === date ? {} : applyQuizSent(entry, date);
+  const result = match || answer.trim() === '' ? applyWritingResult(entry, match, date) : undefined;
+  const fields = { ...sent, ...result };
+  const merged = Object.keys(fields).length
+    ? (await updateEntry<LangEntry>(table, langPartition(lang), entry.pageId, fields)) ?? { ...entry, ...fields }
+    : entry;
+
+  const day = await getDay(table, date);
+  const ids = day.langIds?.[lang] ?? [];
+  if (!ids.includes(entry.pageId)) await putDay(table, { ...day, langIds: { ...day.langIds, [lang]: [...ids, entry.pageId] } });
+  return { entry: merged, match, lang: await langPayload(table, lang), today: await today(cfg, table) };
+}
+
+/** AI 검수 — 영어 `/api/review`와 하루 상한(`REVIEW_DAILY_CAP`)을 같이 쓴다. 판정은 그 문장의 다시 쓰기 일정에 반영한다(그날 첫 판정만). */
+async function reviewLang(cfg: AppConfig, table: string, lang: Lang, body: Body): Promise<ReviewPayload> {
+  const answer = optionalText(body.answer, REVIEW_MAX_CHARS + 1);
+  if (!answer || !/\p{L}/u.test(answer)) throw new HttpError(400, `${LANG_SPEC[lang].name}로 쓴 답이 필요해요`);
+  if (answer.length > REVIEW_MAX_CHARS) throw new HttpError(400, `답은 ${REVIEW_MAX_CHARS}자까지예요`);
+  const entry = await getLangEntry(table, lang, body);
+
+  const date = kstDate();
+  const used = (await getDay(table, date)).aiReviews ?? 0;
+  if (used >= REVIEW_DAILY_CAP) throw new HttpError(429, '오늘 AI 검수 횟수를 다 썼어요. 내일 다시 해 주세요.');
+
+  const result = await reviewLangSentence(cfg.writingModelId, cfg.bedrockRegion, {
+    lang,
+    answer,
+    korean: entry.korean,
+    reference: entry.text,
+    context: entry.context,
+  });
+  const day = await getDay(table, date);
+  await putDay(table, { ...day, aiReviews: (day.aiReviews ?? 0) + 1 });
+  const remaining = Math.max(0, REVIEW_DAILY_CAP - (day.aiReviews ?? 0) - 1);
+  const fields = applyWritingResult(entry, result.verdict === 'correct', date);
+  const updated = fields ? (await updateEntry<LangEntry>(table, langPartition(lang), entry.pageId, fields)) ?? { ...entry, ...fields } : entry;
+  return { review: result, remaining, entry: updated };
+}
+
+/** "하고 싶은 말"(한국어) 등록 — AI가 모범 문장을 붙여 문제로 넣는다. 다음 연습에서 먼저 나온다. */
+async function addLang(cfg: AppConfig, table: string, lang: Lang, body: Body) {
+  const korean = optionalText(body.korean, LANG_KOREAN_MAX + 1)?.replace(/\s+/g, ' ');
+  if (!korean || !hasHangul(korean)) throw new HttpError(400, '하고 싶은 말을 한국어로 적어 주세요');
+  if (korean.length > LANG_KOREAN_MAX) throw new HttpError(400, `${LANG_KOREAN_MAX}자까지 적을 수 있어요`);
+  const date = kstDate();
+  const entries = await listLang(table, lang);
+  const same = entries.find((e) => koreanKey(e.korean ?? '') === koreanKey(korean));
+  if (same) return { entry: same, repeated: true, lang: await langPayload(table, lang) };
+  if (entries.filter((e) => e.origin === 'mine' && e.createdDate === date).length >= LANG_ADD_DAILY_CAP) {
+    throw new HttpError(429, `하루에 ${LANG_ADD_DAILY_CAP}문장까지 등록할 수 있어요`);
+  }
+  const made = await composeLangSentence(cfg.writingModelId, cfg.bedrockRegion, lang, korean);
+  const entry = await createLang(table, lang, { text: made.answer, korean, note: made.note, origin: 'mine', source: '내 문장' }, date);
+  return { entry, repeated: false, lang: await langPayload(table, lang) };
+}
+
+async function profileLang(table: string, lang: Lang, body: Body) {
+  if (body.about !== undefined && typeof body.about !== 'string') throw new HttpError(400, 'about은 글자여야 해요');
+  const state = (await getMeta<LangState>(table, langMetaKey(lang))) ?? {};
+  await putMeta(table, langMetaKey(lang), { ...state, about: optionalText(body.about, LANG_ABOUT_MAX) });
+  return { lang: await langPayload(table, lang) };
+}
+
+async function updateLang(table: string, lang: Lang, body: Body) {
+  const entry = await getLangEntry(table, lang, body);
+  if (body.action === 'delete') await trashEntry(table, langPartition(lang), entry.pageId);
+  else if (body.action === 'exclude' || body.action === 'include') {
+    await updateEntry<LangEntry>(table, langPartition(lang), entry.pageId, { status: body.action === 'exclude' ? 'excluded' : 'active' });
+  } else throw new HttpError(400, '모르는 action');
+  return { lang: await langPayload(table, lang) };
 }
 
 // ---------------------------------------------------------------- 등록

@@ -1,4 +1,4 @@
-import type { LibraryPayload, TechPayload, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
+import type { Lang, LangEntry, LangPayload, LibraryPayload, TechPayload, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
 
 /** 앱 상태 + API 호출. 화면(views)은 여기 상태를 읽어 그리고, 바꾸고 나면 rerender()를 부른다. */
 
@@ -7,9 +7,11 @@ export interface State {
   today?: TodayPayload;
   lib?: LibraryPayload;
   tech?: TechPayload;
+  /** 외국어 쓰기 연습 — 그 탭을 처음 열 때 불러온다 */
+  langs: Partial<Record<Lang, LangPayload>>;
 }
 
-export const state: State = {};
+export const state: State = { langs: {} };
 
 let renderFn: () => void = () => undefined;
 export function setRenderer(fn: () => void): void {
@@ -63,10 +65,11 @@ export function toast(message: string): void {
 /**
  * 변경 요청. 응답에 today가 있으면 미션 상태를 갱신한다. 실패하면 토스트를 띄우고 undefined.
  */
-export async function act<T extends { today?: TodayPayload }>(path: string, body: unknown): Promise<T | undefined> {
+export async function act<T extends { today?: TodayPayload; lang?: LangPayload }>(path: string, body: unknown): Promise<T | undefined> {
   try {
     const res = await api<T>(path, body);
     if (res.today) state.today = res.today;
+    if (res.lang) state.langs[res.lang.lang] = res.lang;
     return res;
   } catch (err) {
     toast((err as Error).message);
@@ -79,6 +82,17 @@ export function vocabById(id: string): VocabEntry | undefined {
 }
 export function writingById(id: string): WritingEntry | undefined {
   return state.lib?.writing.find((e) => e.pageId === id);
+}
+
+export function langById(lang: Lang, id: string): LangEntry | undefined {
+  return state.langs[lang]?.entries.find((e) => e.pageId === id);
+}
+export function upsertLang(entry: LangEntry): void {
+  const list = state.langs[entry.lang]?.entries;
+  if (!list) return;
+  const i = list.findIndex((e) => e.pageId === entry.pageId);
+  if (i === -1) list.push(entry);
+  else list[i] = entry;
 }
 
 export function upsertVocab(entry: VocabEntry): void {

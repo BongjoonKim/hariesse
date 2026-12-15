@@ -22,6 +22,7 @@
 > **2026-12-15 영작 다시 쓰기: AI가 틀렸다고 하면 `✍️ 다시 쓰기`로 맞을 때까지 다시 쓰고(정답은 숨기고 고칠 점만 힌트), 틀린 문장은 간격 반복(내일 → 3·7·14·30일)으로 웹 영작에 먼저 나온다(Telegram 출제는 같은 날 없앰) — 2026-12-15 Prod 배포 완료(#43·#44, HANDOFF 맨 위 블록). 로그인 후 E2E는 미확인.**
 > **2026-12-15 영작 AI 피드백 + 애매한 띄어쓰기 무시: `8:30PM`/`8:30 PM` 같은 차이는 맞게 본다. 웹 영작은 그대로 안 쓴 답마다 AI가 고친 곳·이유·더 자연스러운 영작을 알려 준다. Writing 모델은 SSM `writing-model-id`(기본 Opus 5.5) — 2026-12-15 Prod 배포 완료(#41·#42).**
 > **2026-12-15 영작 피드백 "내 문장에서 틀린 곳"(취소선·‸) + AI 검수 Opus `effort: high`(Fable 대신 — 계정 데이터 보존 설정·2배 단가) — 2026-12-15 Prod 배포 완료(#49·#50).**
+> **2026-12-15 프랑스어 쓰기 연습(TOEFL과 별개): 웹 `프랑스어` 탭 + 미션 `🇫🇷 프랑스어 쓰기`(하루 5문장). AI가 그날의 문법 1개 + 내 일상에 맞춘 문장·짧은 대화를 내고, 써 본 답을 검수한다. 중국어는 같은 틀로 나중에 — develop PR, Prod 미반영 (HANDOFF 맨 위 블록).**
 > **⚠️ 작업이 끝나면 반드시 push + develop PR까지. 미머지 PR이 있으면 먼저 확인(2026-10-18, PR #13이 머지 안 된 채 #14가 배포된 사례).**
 > **운영(소스 추가·상태 확인·설정 조정)은 관리자 웹 없이 Claude Code 세션에서 한다 (2026-10-04 결정, HANDOFF §2).**
 > **2026-10-04 stage 분리: 같은 계정에 두 번째 배포(`stage=design`, 디자인 다이제스트) + 운영 전용 IAM 사용자 — 10/10 배포, 10/16 develop에 합침.**
@@ -75,6 +76,10 @@ Mac과 Windows PC 두 곳에서 작업한다. Claude Code의 세션·메모리(`
 - **웹 "오늘의 미션"** (`https://hariesse.nadeliv.com`, 내 배포 전용): Telegram은 다이제스트·레슨 알림, 웹(과 iOS 앱)은 단어장·Writing을 등록하고 골라서 복습하는 곳.
   미션 5종(단어 복습 / Writing 영작 / 새 표현 등록 / 기술 글 읽기 / 책 읽기)을 다 하면 하루 완료 → 연속 기록 🔥. 목표는 기록 탭에서 바꾼다(0 = 끔).
   웹의 복습 답은 Telegram 버튼과 같은 Leitner 박스를 쓴다. 비밀번호 1개 로그인(Secrets `hariesse/web-password`).
+- **프랑스어 쓰기 연습** (내 배포 전용, TOEFL과 별개 — 사용자 요청 2026-12-15): 듀오링고만으로는 직접 쓰지 않아 실력이 안 는다 → **내 일상 문장을 직접 써 보고 AI가 봐 주는** 연습.
+  웹 `프랑스어` 탭(`#/fr`)과 미션 `french`(기본 하루 5문장, 기록 탭 `frenchGoal`, 0 = 끔). 시작을 누르면 AI가 그날의 문법 주제 1개(`FR_GRAMMAR` 30개를 하루 하나씩) 설명 +
+  문제 5개(한국어 → 프랑스어 문장 3 + 상대 말에 답하는 짧은 대화 2)를 만든다. "내 일상 소개"를 적어 두면 문제가 그 생활에 맞춰 나오고, "하고 싶은 말"을 한국어로 등록하면 문제로 들어간다.
+  판정·다시 쓰기·간격 반복은 Writing 영작과 같다. 중국어도 같은 틀(`Lang`·`LANG_SPEC`·`GRAMMAR`·`RULES`에 추가)로 만들 예정.
 - **제외(다음 증분)**: Sources 가중치의 스코어링 반영, Profile 패턴학습,
   Discovery 파이프라인, layoutType, arXiv/HN 소스 확장.
 
@@ -122,11 +127,13 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
 - `src/domain/writing.ts` — Writing 문장 연습: 채우기 대상/교정 반영(`applyWritingEnrichment`)/출제 순서(순수함수, 테스트 대상).
 - `src/lib/notion-writing.ts` — (옛 원본) "TOEFL Writing" DB 속성 매핑. 가져오기 스크립트 전용.
 - `src/lib/vocab-capture.ts` — 표현 1건 저장(`captureExpression`). WebFn(웹·앱 등록)이 쓰고, VocabFn은 `tryEnrich`만 쓴다.
+- `src/domain/lang.ts` — 외국어 쓰기 연습: 언어 목록·문법 목차(`FR_GRAMMAR`)·문법 진도·출제 순서·악센트 무시 비교(순수함수, 테스트 대상).
+- `src/lib/bedrock-lang.ts` — 외국어 문제 만들기·모범 문장·검수 프롬프트와 파서.
 - `src/domain/missions.ts` — 오늘의 미션/하루 완료/연속 기록(순수함수, 테스트 대상). 미션 추가는 `MissionId` + `buildMissions`.
 - `src/domain/web-auth.ts` — 비밀번호 비교·세션 토큰(HMAC)·로그인 잠금(순수함수, 테스트 대상).
 - `src/lib/study-store.ts` — 학습 테이블 = 단어장·Writing **원본** CRUD(`getEntry`·`createVocab`·`createWriting`·`updateEntry`(준 칸만)·`trashEntry`·`findVocabByKey`) + 하루 기록·META.
 - `src/lib/web-types.ts` — 웹 API 응답 타입(WebFn과 프론트 공용, 타입만).
-- `web/` — 프론트(프레임워크 없는 TS). `web/src/main.ts`(라우터) · `today.ts` · `session.ts`(복습·영작) · `library.ts`(단어장·문장) · `pages.ts`(읽기·기록·로그인). `web/public/`은 그대로 복사.
+- `web/` — 프론트(프레임워크 없는 TS). `web/src/main.ts`(라우터) · `today.ts` · `session.ts`(복습·영작) · `library.ts`(단어장·문장) · `lang.ts`(프랑스어 탭) · `pages.ts`(읽기·기록·로그인). `web/public/`은 그대로 복사.
 - `src/handlers/{collect,curate,deliver,feedback,learn,vocab,writing,web}/index.ts` — Lambda 핸들러.
 
 ## 코딩 규칙 / 가드레일
@@ -181,6 +188,10 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
   검수(`reviewSentence`)는 `REVIEW_EFFORT = 'high'`(Opus 5.5 기본 medium보다 깊게, `max_tokens` 8000) — 사용자 결정 2026-12-15, Fable 대신 고름.
   `writing-model-id`를 effort를 받지 않는 옛 모델(Haiku 4.5 등)로 바꾸면 400이 난다. Fable은 계정 데이터 보존 모드를 바꿔야 호출된다(HANDOFF).
   최근 모델은 응답에 thinking 블록이 먼저 올 수 있다 — Bedrock 응답은 `responseText`로만 읽는다(`content[0].text` 금지).
+- **외국어 쓰기(프랑스어)는 TOEFL과 섞지 않는다**: 문장은 학습 테이블 `LANG#fr` 파티션, 진도·오늘의 문법·일상 소개는 `META/lang-fr`. Writing(`WRITING`)·단어장에 넣지 말 것.
+  API는 `/api/lang/<lang>[/prepare|attempt|review|add|profile|update]` — 세션·CSRF 검증 뒤에서 갈라진다. 문제 만들기는 하루 `LANG_GENERATE_DAILY_CAP`(3)번·"하고 싶은 말" 등록은 하루 20문장까지(각각 Bedrock 1회), 검수는 영어와 같은 `REVIEW_DAILY_CAP`을 같이 쓴다 — 상한을 없애지 말 것.
+  **악센트·세디유 누락은 틀린 게 아니다**(자판 문제일 때가 많다 — `sameLangAnswer`, 검수 프롬프트의 `lenient`): 맞음으로 치되 결과 화면이 바로잡은 문장을 보여 준다. 동사 활용·성·관사·축약은 오류.
+  문법 주제 id(`fr-01`…)는 바꾸지 말 것(문장과 진도에 남는다) — 추가는 목차 끝에. 아직 안 써 본 문장의 모범 답은 목록에서 보여 주지 않는다(먼저 써 보는 게 연습).
 - **웹 복습은 간격 반복을 깨지 않게**: 복습할 차례가 아닌 표현의 "알아요"는 박스를 올리지 않는다(`reviewVocab`). Writing 미션은 웹에서 써 본 문장만 센다.
 - **프론트 빌드는 synth 안에서**: `web-stack.ts`의 `buildWebAssets()`가 `web/dist`를 만든다. `.gitignore`가 `*.js`를 막으므로 프론트 소스는 `.ts`로만 쓴다.
 - **SSM GetParameters는 1회 10개까지**: `getConfig()`가 10개씩 나눠 조회한다. SSM 이름을 늘려도 그대로 둘 것.

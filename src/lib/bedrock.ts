@@ -59,7 +59,7 @@ ${body}
 }
 
 /** 응답 텍스트에서 첫 '{'~마지막 '}'를 JSON으로 파싱. */
-function parseJsonObject(text: string): Record<string, unknown> {
+export function parseJsonObject(text: string): Record<string, unknown> {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start === -1 || end === -1) throw new Error(`Bedrock 응답에 JSON 없음: ${text.slice(0, 200)}`);
@@ -90,7 +90,7 @@ export function buildInvokeBody(system: string, user: string, maxTokens: number,
   };
 }
 
-async function invokeClaude(
+export async function invokeClaude(
   modelId: string,
   region: string,
   system: string,
