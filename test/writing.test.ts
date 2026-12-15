@@ -97,11 +97,11 @@ describe('pickQuizEntries', () => {
     entry({ pageId: 'p6', korean: '6', quizCount: 0 }),
   ];
   test('덜 나온 것 → 오래전에 나온 것 → 추가 순. 한국어 없음·제외는 빠진다', () => {
-    expect(pickQuizEntries(list, 10).map((e) => e.pageId)).toEqual(['p2', 'p6', 'p3', 'p1']);
+    expect(pickQuizEntries(list, 10, TODAY).map((e) => e.pageId)).toEqual(['p2', 'p6', 'p3', 'p1']);
   });
   test('limit', () => {
-    expect(pickQuizEntries(list, 2).map((e) => e.pageId)).toEqual(['p2', 'p6']);
-    expect(pickQuizEntries(list, 0)).toEqual([]);
+    expect(pickQuizEntries(list, 2, TODAY).map((e) => e.pageId)).toEqual(['p2', 'p6']);
+    expect(pickQuizEntries(list, 0, TODAY)).toEqual([]);
   });
   test('출제하면 횟수 +1, 마지막 출제 = 오늘, 상태 = 출제 중', () => {
     expect(applyQuizSent({ quizCount: 2 }, TODAY)).toEqual({ quizCount: 3, lastQuizzed: TODAY, status: 'active' });

@@ -19,6 +19,7 @@
 > **2026-12-14 iOS 앱 준비 + DB 원본 전환: 단어장·Writing의 원본을 Notion → 학습 테이블(DynamoDB)로 옮김. Telegram·웹·앱이 같은 테이블에 쓰고 30분 Notion 동기화는 없앰. 앱용 토큰·AI 검수 API 추가 — 2026-12-15 Prod 배포 완료(#33·#34·#36). Telegram·웹 E2E 확인 완료, 앱 토큰 로그인은 미확인(HANDOFF 맨 위 블록 "배포 기록").**
 > **2026-12-15 Telegram 단어장·Writing 중단: 복습·연습은 iOS 앱이 한다. 21:00 단어 복습·12:00 Writing 출제·`/review`·`/writing`·Telegram 메시지로 등록하기를 없앰. VocabFn·WritingFn은 매일 04:00 KST에 빈 칸 채우기만(Telegram 발송 없음) — develop PR, Prod 미반영 (HANDOFF 맨 위 블록).**
 > **2026-12-15 웹 홈 화면 아이콘: iOS 앱 스토어 배포는 나중으로 미루고 당분간 Safari "홈 화면에 추가"로 쓴다(`apple-touch-icon.png` + `manifest.json`) — 2026-12-15 Prod 배포 완료(#38·#39). 아이폰 홈 화면 확인은 미확인.**
+> **2026-12-15 영작 다시 쓰기: AI가 틀렸다고 하면 `✍️ 다시 쓰기`로 맞을 때까지 다시 쓰고(정답은 숨기고 고칠 점만 힌트), 틀린 문장은 간격 반복(내일 → 3·7·14·30일)으로 웹 영작에 먼저 나온다(Telegram 출제는 같은 날 없앰) — develop PR, Prod 미반영(HANDOFF 맨 위 블록).**
 > **⚠️ 작업이 끝나면 반드시 push + develop PR까지. 미머지 PR이 있으면 먼저 확인(2026-10-18, PR #13이 머지 안 된 채 #14가 배포된 사례).**
 > **운영(소스 추가·상태 확인·설정 조정)은 관리자 웹 없이 Claude Code 세션에서 한다 (2026-10-04 결정, HANDOFF §2).**
 > **2026-10-04 stage 분리: 같은 계정에 두 번째 배포(`stage=design`, 디자인 다이제스트) + 운영 전용 IAM 사용자 — 10/10 배포, 10/16 develop에 합침.**
@@ -169,6 +170,10 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
 - **AI 검수(`POST /api/review`)**: 사용자가 직접 만든 영어 문장(글·말)을 Bedrock이 판정만 한다 — 저장하지 않는다. 하루 `REVIEW_DAILY_CAP`(150)회, 답 600자까지. 상한을 없애지 말 것(호출마다 Bedrock 1회).
   프롬프트는 "`corrected`는 최소한으로 고친다·틀리지 않은 곳을 멋지게 바꾸지 않는다·참고 문장과 달라도 맞으면 correct" — 사용자의 목적이 스스로 문장을 만드는 것이라서다.
   더 자연스러운 영작은 `corrected`에 섞지 말고 `better`·`betterWhy`에 따로 둔다(2026-12-15). 웹 영작은 그대로 쓰지 않은 답마다 자동으로 부른다.
+- **영작 다시 쓰기 = Writing 간격 반복** (사용자 결정 2026-12-15): 맞음 = 정답과 같거나(`sameWritingAnswer`) AI `correct`. `minor`·`wrong`·빈 답(모르겠어요)은 틀림.
+  `applyWritingResult`가 `box`·`nextReview`·`missCount`·`lastAttempted`·`lastResult`만 고친다. **그날의 첫 판정만 반영** — 틀린 뒤 같은 날 다시 써서 맞혀도 내일 또 나온다(하루 지나서 써야 아는 것). 풀지 말 것.
+  틀린 적 없는 문장은 맞혀도 일정을 만들지 않는다(평소 순서). 박스 5에서 또 맞히면 일정을 지우고 평소 순서로 돌려보낸다.
+  `/api/review`는 `record: true` + `pageId`일 때만 일정에 반영한다 — 앱·새 문장 검수처럼 record 없이 부르면 판정만. 출제 순서(`pickQuizEntries(…, today)`): 다시 쓸 날이 된 것 → 일정 없는 것(덜 나온 순) → 아직 날이 안 된 것.
 - **애매한 띄어쓰기는 틀린 게 아니다** (사용자 결정 2026-12-15): `8:30PM`/`8:30 PM`, `e-mail`/`email` 같은 차이로 영작을 틀렸다고 하거나 문장을 고치지 않는다(`sameWritingAnswer`, `detectWritingCorrection`, 교정·검수 프롬프트).
 - **Writing 모델은 따로**: 교정(`enrichWriting`)·검수(`reviewSentence`)는 `cfg.writingModelId`(SSM `writing-model-id`, 기본 Opus 5.5). 다이제스트용 `bedrockModelId`와 섞지 말 것.
   최근 모델은 응답에 thinking 블록이 먼저 올 수 있다 — Bedrock 응답은 `responseText`로만 읽는다(`content[0].text` 금지).

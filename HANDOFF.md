@@ -8,11 +8,25 @@
 > - **남긴 것**: 앱·웹 등록할 때 Bedrock이 실패한 행의 **빈 칸 채우기** — 사용자 선택으로 Telegram 발송 없이 매일 조용히 재시도한다.
 >   VocabFn = 04:00 KST(19:00 UTC), WritingFn = 04:10 KST(19:10 UTC). EventBridge 규칙 이름도 `DailyVocabEnrichSchedule`·`DailyWritingEnrichSchedule`로 바뀐다(옛 규칙 2개는 배포 때 지워진다).
 >   예전에 보낸 복습 카드의 `t1|` 버튼(알아요·몰라요·삭제)은 그대로 동작. 봇에 메시지를 보내면(내 채팅만) "앱(또는 웹)에서 등록해요" 한 줄 답장.
+> - #43(영작 다시 쓰기, 바로 아래 블록)이 Telegram 12:00 출제에 넣은 `🔁` 표시도 출제와 같이 사라진다. 다시 쓰기 간격 반복 자체(웹 영작·`pickQuizEntries` 순서)는 그대로.
 > - ⚠️ **임시 export**: ApiStack이 예전에 VocabFn·WritingFn 이름·ARN을 import했다. 첫 배포에서 export까지 지우면 CloudFormation이 "Export in use"로 Pipeline 업데이트를 막으므로
 >   `pipeline-stack.ts` 끝의 `this.exportValue(...)` 4개로 남겨 두었다(합성 결과 export 이름이 예전과 같은 것 확인). **이 변경이 Prod에 배포된 뒤 다음 PR에서 그 블록을 지울 것.**
-> - 검증: tsc, 단위테스트 258개, `cdk synth`(기본)·`synth -c stage=design ...`. 템플릿 비교 — Pipeline: 옛 규칙 2개·EventInvokeConfig 2개 삭제, 새 규칙 2개 추가, export 그대로 / Api: Pipeline import 없음.
+> - 검증: tsc, 단위테스트 271개(develop의 #43 합친 뒤), `cdk synth`(기본)·`synth -c stage=design ...`. 템플릿 비교 — Pipeline: 옛 규칙 2개·EventInvokeConfig 2개 삭제, 새 규칙 2개 추가, export 그대로 / Api: Pipeline import 없음.
 >   **VocabFn·WritingFn·Feedback 핸들러는 단위테스트가 없다 — 배포 후 확인할 것**: `aws lambda invoke`로 VocabFn·WritingFn(빈 payload) → `{"enriched":N}`이고 Telegram 메시지가 안 오는지,
 >   봇에 아무 메시지나 보내 안내 한 줄이 오는지, 21:00·12:00에 아무것도 안 오는지. SSM `/hariesse/vocab-review-size`·`writing-quiz-size`는 지워도 된다(남겨도 무해).
+
+> 🔁 **2026-12-15 영작 다시 쓰기 + 틀린 문장 간격 반복 (사용자 요청) — develop PR, Prod 미반영.**
+> 사용자 말: "영작에서 틀렸다고 판단하면 다시 작성하기 기능이 있으면 좋겠다. 맞을 때까지 하고, 다음 날이나 언젠가 계속 반복할 수 있게 하는 게 중요하다."
+> - **결정(사용자 선택)**: 맞음 기준 = AI `correct`(정답 문장과 같으면 AI 없이 맞음). 반복 = 단어장처럼 간격 반복. 범위 = 웹 + 서버(앱은 나중).
+> - **화면(웹 영작)**: 틀리면 `[넘어가기] [✍️ 다시 쓰기]`. 다시 쓰기는 정답·고친 문장을 숨기고 한국어 + AI가 짚은 이유(`fixes[].why`)만 힌트로 보여 준다. `N번째 시도` 표시.
+>   결과 아래에 `📅 내일 다시 써 볼게요`/`12월 18일`. 지난번에 틀린 문장은 `🔁 지난번에 틀린 문장` 표시. 끝 화면 = "한 번에 맞힌 것 X · 다시 써서 맞힌 것 Y".
+>   오늘 탭 Writing 미션 옆 `🔁 N`(오늘 다시 쓸 문장 수), 문장 탭에 `🔁 틀린 문장` 칩(다시 쓸 날 순, "이 목록 영작"으로 바로 연습), 행 배지 `🔁 12/16`, 시트에 다시 쓸 날·틀린 날 수.
+> - **서버**: `WritingEntry`에 `box`·`nextReview`·`missCount`·`lastAttempted`·`lastResult`(틀린 적 있는 문장에만 생긴다, 기존 행 이전 불필요).
+>   `/api/writing/attempt` — 정답과 같으면 맞음, 빈 답은 틀림으로 바로 반영. 같은 날 다시 써도 출제 횟수는 한 번만. 그 밖의 답은 웹이 `/api/review`에 `record: true`로 보내 AI 판정을 반영한다(응답에 `entry`).
+>   `/api/today`에 `retryIds`. Telegram 12:00 출제도 다시 쓸 문장이 먼저 나오고 `🔁 지난번에 틀린 문장` 표시(버튼·채점은 여전히 없다).
+> - 검증: tsc, 단위테스트 299개(신규 `test/writing-retry.test.ts` + web-handler 4건), `cdk synth`, 미리보기(`PORT=4174 npm run web:preview`)로 틀림 → 다시 쓰기 → 맞힘 → 틀린 문장 칩 확인.
+>   **미확인**: 실제 Bedrock 판정으로 다시 쓰기, 다음 날 다시 나오는지(배포 후 하루 지나 봐야 한다), Telegram 출제의 🔁 표시.
+> - **앱(hariesse-ios)**: 아직 안 바꿨다. 앱 영작도 반복에 넣으려면 `/api/review` 호출에 `record: true`를 붙이고, 틀리면 다시 쓰기 화면을 만들면 된다.
 
 > ✍️ **2026-12-15 영작 피드백 강화 + 애매한 띄어쓰기 무시 (사용자 요청) — develop PR, Prod 미반영.**
 > - **띄어쓰기 무시**: `8:30PM`처럼 띄어쓰기만 다른 답을 틀렸다고 하지 않는다. 웹 `/api/writing/attempt`의 일치 판정은 `sameWritingAnswer`
