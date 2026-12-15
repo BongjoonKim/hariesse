@@ -1,4 +1,4 @@
-import { buildReviewPrompt, parseSentenceReview } from '../src/lib/bedrock';
+import { buildReviewPrompt, parseSentenceReview, responseText } from '../src/lib/bedrock';
 
 describe('문장 검수 프롬프트', () => {
   it('주어진 것만 넣는다', () => {
@@ -28,15 +28,45 @@ describe('parseSentenceReview', () => {
     expect(r.korean).toBe('나는 학교에 간다.');
   });
 
-  it('쓸모없는 fix는 버리고 4개까지만', () => {
+  it('쓸모없는 fix는 버리고 5개까지만', () => {
     const fixes = [{ from: 'a', to: 'a', why: '' }, null, 'x', ...Array.from({ length: 6 }, (_, i) => ({ from: `f${i}`, to: `t${i}`, why: 'w' }))];
     const r = parseSentenceReview(JSON.stringify({ verdict: 'wrong', corrected: '', korean: '뜻', fixes }), input);
-    expect(r.fixes.map((f) => f.from)).toEqual(['f0', 'f1', 'f2', 'f3']);
+    expect(r.fixes.map((f) => f.from)).toEqual(['f0', 'f1', 'f2', 'f3', 'f4']);
     expect(r.corrected).toBe('I goes to school.');
+  });
+
+  it('더 나은 영작(better)과 이유를 읽는다', () => {
+    const r = parseSentenceReview(
+      JSON.stringify({ verdict: 'minor', corrected: 'I go to school.', korean: '뜻', fixes: [], better: 'I head to school.', betterWhy: '이유', comment: '요점' }),
+      input
+    );
+    expect(r.better).toBe('I head to school.');
+    expect(r.betterWhy).toBe('이유');
+    expect(r.comment).toBe('요점');
+  });
+
+  it('corrected·답과 사실상 같은 better는 버린다 (띄어쓰기·문장부호만 다른 것 포함)', () => {
+    const same = parseSentenceReview(JSON.stringify({ verdict: 'minor', corrected: 'I go to school.', korean: '뜻', fixes: [], better: 'i go to school', betterWhy: 'x' }), input);
+    expect(same.better).toBeUndefined();
+    expect(same.betterWhy).toBeUndefined();
+    const spaced = parseSentenceReview(
+      JSON.stringify({ verdict: 'correct', corrected: '', korean: '뜻', fixes: [], better: 'I have class at 8:30 PM.' }),
+      { answer: 'I have class at 8:30PM' }
+    );
+    expect(spaced.better).toBeUndefined();
   });
 
   it('판정을 못 읽으면 throw', () => {
     expect(() => parseSentenceReview('{"verdict":"maybe"}', input)).toThrow();
     expect(() => parseSentenceReview('no json', input)).toThrow();
+  });
+});
+
+describe('responseText', () => {
+  it('thinking 블록이 먼저 와도 text만 이어 붙인다', () => {
+    expect(responseText({ content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '{"a":' }, { type: 'text', text: '1}' }] })).toBe('{"a":1}');
+    expect(responseText({ content: [{ type: 'text', text: 'hi' }] })).toBe('hi');
+    expect(responseText({})).toBe('');
+    expect(responseText(undefined)).toBe('');
   });
 });

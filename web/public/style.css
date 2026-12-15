@@ -140,6 +140,17 @@ label.field { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color:
 .mine s { color: var(--bad); }
 .verdict { font-weight: 800; }
 .verdict.good { color: var(--accent); }
+.ai-box { border-top: 1px dashed var(--line); padding-top: 14px; display: grid; gap: 12px; }
+.ai-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ai-head .tag { margin: 0; font-size: 12px; }
+.ai-head .tag.correct { background: var(--accent-soft); color: var(--accent); }
+.ai-head .tag.minor { background: var(--flame-soft); color: var(--flame); }
+.ai-head .tag.wrong { background: var(--bad-soft); color: var(--bad); }
+.ai-sec { display: grid; gap: 4px; }
+.ai-box .fixes { margin: 0; padding-left: 18px; display: grid; gap: 8px; }
+.ai-box .fixes s { color: var(--bad); }
+.ai-box .better { font-size: 17px; line-height: 1.5; font-weight: 600; }
+.ai-box .note { white-space: pre-wrap; background: var(--bg); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
 
 /* 목록 */
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 6px; scrollbar-width: none; }

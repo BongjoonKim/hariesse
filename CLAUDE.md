@@ -170,7 +170,11 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
 - **앱(iOS) 토큰**: `/api/login`에 `client: "app"`을 주면 쿠키 대신 같은 서명 토큰을 본문으로 준다. 앱은 키체인에 두고 `Authorization: Bearer`(또는 `x-hariesse-token`)로 보낸다.
   웹 로그인 응답 본문에는 토큰을 넣지 말 것(HttpOnly 쿠키로만 — 스크립트가 읽으면 안 된다). `/api/session/refresh`가 새 토큰을 준다. 토큰으로 불러도 POST의 `x-hariesse` 헤더는 필수.
 - **AI 검수(`POST /api/review`)**: 사용자가 직접 만든 영어 문장(글·말)을 Bedrock이 판정만 한다 — 저장하지 않는다. 하루 `REVIEW_DAILY_CAP`(150)회, 답 600자까지. 상한을 없애지 말 것(호출마다 Bedrock 1회).
-  프롬프트는 "최소한으로 고친다·틀리지 않은 곳을 멋지게 바꾸지 않는다·참고 문장과 달라도 맞으면 correct" — 사용자의 목적이 스스로 문장을 만드는 것이라서다.
+  프롬프트는 "`corrected`는 최소한으로 고친다·틀리지 않은 곳을 멋지게 바꾸지 않는다·참고 문장과 달라도 맞으면 correct" — 사용자의 목적이 스스로 문장을 만드는 것이라서다.
+  더 자연스러운 영작은 `corrected`에 섞지 말고 `better`·`betterWhy`에 따로 둔다(2026-12-15). 웹 영작은 그대로 쓰지 않은 답마다 자동으로 부른다.
+- **애매한 띄어쓰기는 틀린 게 아니다** (사용자 결정 2026-12-15): `8:30PM`/`8:30 PM`, `e-mail`/`email` 같은 차이로 영작을 틀렸다고 하거나 문장을 고치지 않는다(`sameWritingAnswer`, `detectWritingCorrection`, 교정·검수 프롬프트).
+- **Writing 모델은 따로**: 교정(`enrichWriting`)·검수(`reviewSentence`)는 `cfg.writingModelId`(SSM `writing-model-id`, 기본 Opus 5.5). 다이제스트용 `bedrockModelId`와 섞지 말 것.
+  최근 모델은 응답에 thinking 블록이 먼저 올 수 있다 — Bedrock 응답은 `responseText`로만 읽는다(`content[0].text` 금지).
 - **웹 복습은 간격 반복을 깨지 않게**: 복습할 차례가 아닌 표현의 "알아요"는 박스를 올리지 않는다(`reviewVocab`). Writing 미션은 웹에서 써 본 문장만 센다.
 - **프론트 빌드는 synth 안에서**: `web-stack.ts`의 `buildWebAssets()`가 `web/dist`를 만든다. `.gitignore`가 `*.js`를 막으므로 프론트 소스는 `.ts`로만 쓴다.
 - **SSM GetParameters는 1회 10개까지**: `getConfig()`가 10개씩 나눠 조회한다. SSM 이름을 늘려도 그대로 둘 것.
@@ -179,7 +183,7 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
 ## 설정값 위치
 - SSM `/hariesse/*`: bedrock-model-id, bedrock-region, exploration-ratio, notion-database-id,
   telegram-chat-id, daily-bedrock-cap, daily-curate-cap, digest-size, digest-min-size, digest-min-score,
-  vocab-review-size(기본 10), writing-quiz-size(기본 5).
+  vocab-review-size(기본 10), writing-quiz-size(기본 5), writing-model-id(기본 `global.anthropic.claude-opus-5-5`).
   (`vocab-notion-database-id`·`writing-notion-database-id`는 남아 있지만 런타임이 더 이상 보지 않는다 — 단어장·Writing은 학습 테이블이 있으면 켜진다.)
 - 다이제스트 건수: 점수 ≥ `digest-min-score`(기본 70)인 글 수를 [`digest-min-size`(2), `digest-size`(4)]로 클램프.
 - Secrets `hariesse/telegram-bot-token`, `hariesse/notion-token`.

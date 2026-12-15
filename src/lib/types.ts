@@ -167,7 +167,11 @@ export interface SentenceReview {
   /** corrected의 한국어 뜻 */
   korean: string;
   fixes: SentenceFix[];
-  /** 더 자연스러운 표현 제안 등 한 줄 (없을 수 있다) */
+  /** 한국어 문제를 더 자연스럽게 옮긴 문장 — corrected(최소 교정)와 따로, 실제로 더 나을 때만 */
+  better?: string;
+  /** better를 왜 그렇게 썼는지 (한국어) */
+  betterWhy?: string;
+  /** 다음에 기억할 요점 한 줄 (없을 수 있다) */
   comment?: string;
 }
 

@@ -1,6 +1,6 @@
 import { h, type Child } from './dom';
-import { act, go, rerender, state, toast, upsertVocab, upsertWriting, vocabById, writingById } from './app';
-import type { TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
+import { act, api, go, rerender, state, toast, upsertVocab, upsertWriting, vocabById, writingById } from './app';
+import type { ReviewPayload, SentenceReview, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
 
 /** 문제 풀이 화면 — 단어 복습(플래시카드)과 Writing 영작. 한 번에 하나만 진행한다. */
 
@@ -21,7 +21,7 @@ interface WriteSession {
   ids: string[];
   index: number;
   answer: string;
-  result?: { match: boolean; entry: WritingEntry };
+  result?: { match: boolean; entry: WritingEntry; ai?: SentenceReview | 'loading' | { error: string } };
   matched: number;
   busy: boolean;
 }
@@ -91,7 +91,7 @@ function finished(s: ReviewSession | WriteSession): Child {
     h(
       'p',
       { class: 'muted' },
-      s.kind === 'review' ? `알아요 ${s.know} · 몰라요 ${s.forgot}` : `${s.ids.length}문장 중 ${s.matched}문장을 그대로 썼어요`
+      s.kind === 'review' ? `알아요 ${s.know} · 몰라요 ${s.forgot}` : `${s.ids.length}문장 중 ${s.matched}문장을 맞게 썼어요`
     ),
     more > 0 && h('button', { class: 'btn ghost', onclick: () => startReview(state.today!.dueIds, '밀린 복습') }, `밀린 ${more}개 더 하기`),
     h('button', { class: 'btn', onclick: close }, '오늘로 돌아가기')
@@ -174,17 +174,21 @@ function writeCard(s: WriteSession): Child {
   };
   if (s.result) {
     const model = s.result.entry.text;
+    const ai = s.result.ai;
+    const aiCorrect = typeof ai === 'object' && 'verdict' in ai && ai.verdict === 'correct';
     const diff = diffWords(s.answer, model);
+    const verdict = s.result.match ? '✅ 그대로 썼어요' : aiCorrect ? '✅ 맞게 썼어요 (표현은 달라요)' : s.answer.trim() ? '👀 비교해 보세요' : '정답';
     return [
       top(s),
       h(
         'div',
         { class: 'card stack' },
         h('p', { class: 'muted small' }, entry.korean),
-        h('div', { class: `verdict${s.result.match ? ' good' : ''}` }, s.result.match ? '✅ 그대로 썼어요' : s.answer.trim() ? '👀 비교해 보세요' : '정답'),
+        h('div', { class: `verdict${s.result.match || aiCorrect ? ' good' : ''}` }, verdict),
         h('div', { class: 'model', lang: 'en' }, diff.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), ' '])),
         s.answer.trim() && !s.result.match && h('div', { class: 'mine', lang: 'en' }, '내가 쓴 것: ', diff.mine.map((w) => [w.hit ? w.text : h('s', null, w.text), ' '])),
-        entry.note && h('div', { class: 'answer' }, h('div', { class: 'note' }, `💡 ${entry.note}`))
+        ai && aiFeedback(ai, s.answer),
+        entry.note && h('div', { class: 'answer' }, h('div', { class: 'note' }, `📒 문장 메모: ${entry.note}`))
       ),
       h('button', { class: 'btn block', style: 'margin-top:16px', id: 'next', onclick: next }, s.index + 1 >= s.ids.length ? '끝내기' : '다음'),
     ];
@@ -199,6 +203,8 @@ function writeCard(s: WriteSession): Child {
       upsertWriting(res.entry);
       s.result = { match: res.match, entry: res.entry };
       if (res.match) s.matched++;
+      // 그대로 쓰지 않았으면 AI가 틀린 곳과 더 나은 영작을 알려 준다 (빈 답 = 모르겠어요는 제외)
+      else if (s.answer.trim()) void askAi(s, s.result, entry.pageId);
     }
     rerender();
   };
@@ -243,12 +249,81 @@ function writeCard(s: WriteSession): Child {
   ];
 }
 
+async function askAi(s: WriteSession, result: NonNullable<WriteSession['result']>, pageId: string): Promise<void> {
+  result.ai = 'loading';
+  try {
+    const res = await api<ReviewPayload>('/review', { pageId, answer: s.answer });
+    result.ai = res.review;
+    if (res.review.verdict === 'correct') s.matched++;
+  } catch (err) {
+    result.ai = { error: (err as Error).message };
+  }
+  // 그 사이 다음 문제로 넘어갔으면 화면을 다시 그리지 않는다
+  if (s.result === result) rerender();
+}
+
+const VERDICT_LABEL: Record<SentenceReview['verdict'], string> = {
+  correct: '✅ 맞아요',
+  minor: '✏️ 거의 맞아요',
+  wrong: '❌ 뜻이 달라요',
+};
+
+function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: string): HTMLElement {
+  if (ai === 'loading') return h('div', { class: 'ai-box muted small' }, '🤖 AI가 내 영작을 보는 중…');
+  if (!('verdict' in ai)) return h('div', { class: 'ai-box muted small' }, `🤖 AI 피드백을 못 받았어요: ${ai.error}`);
+  const fixed = ai.verdict !== 'correct' && ai.corrected.trim() !== answer.trim() ? diffWords(answer, ai.corrected) : undefined;
+  return h(
+    'div',
+    { class: 'ai-box' },
+    h('div', { class: 'ai-head' }, h('b', null, '🤖 AI 피드백'), h('span', { class: `tag ${ai.verdict}` }, VERDICT_LABEL[ai.verdict])),
+    fixed && h('div', { class: 'ai-sec' }, h('div', { class: 'small muted' }, '내 문장을 고치면'), h('div', { class: 'model', lang: 'en' }, fixed.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), ' ']))),
+    ai.fixes.length > 0 &&
+      h(
+        'ul',
+        { class: 'fixes' },
+        ai.fixes.map((f) =>
+          h(
+            'li',
+            null,
+            h('span', { lang: 'en' }, f.from ? h('s', null, f.from) : h('span', { class: 'muted' }, '(빠짐)'), ' → ', h('b', null, f.to || '(삭제)')),
+            f.why && h('div', { class: 'small muted' }, f.why)
+          )
+        )
+      ),
+    ai.better &&
+      h(
+        'div',
+        { class: 'ai-sec' },
+        h('div', { class: 'small muted' }, '✨ 이렇게 쓰면 더 자연스러워요'),
+        h('div', { class: 'better', lang: 'en' }, ai.better),
+        ai.betterWhy && h('div', { class: 'small' }, ai.betterWhy)
+      ),
+    ai.comment && h('div', { class: 'note' }, `📌 ${ai.comment}`)
+  );
+}
+
 const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
+
+/** 띄어쓰기만 다른 두 단어(8:30 PM ↔ 8:30PM)를 한 덩어리로 합친다 — 애매한 띄어쓰기를 틀렸다고 표시하지 않게. */
+function joinSplit(tokens: string[], other: string[]): string[] {
+  const keys = new Set(other.map(norm));
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    const n = tokens[i + 1];
+    if (n !== undefined && !keys.has(norm(t)) && keys.has(norm(t + n))) {
+      out.push(`${t} ${n}`);
+      i++;
+    } else out.push(t);
+  }
+  return out;
+}
 
 /** 단어 단위 비교 (LCS). model에서 hit=false = 내가 빠뜨리거나 다르게 쓴 단어, mine에서 hit=false = 정답에 없는 단어. */
 export function diffWords(mine: string, model: string): { mine: { text: string; hit: boolean }[]; model: { text: string; hit: boolean }[] } {
-  const a = mine.trim().split(/\s+/).filter(Boolean);
-  const b = model.trim().split(/\s+/).filter(Boolean);
+  const rawA = mine.trim().split(/\s+/).filter(Boolean);
+  const b = joinSplit(model.trim().split(/\s+/).filter(Boolean), rawA);
+  const a = joinSplit(rawA, b);
   const lcs = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
