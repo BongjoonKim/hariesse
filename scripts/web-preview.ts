@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { buildWebAssets } from '../lib/stacks/web-stack';
 import { kstDate, addDays, applyReview, pickDueEntries, normalizeVocabKey } from '../src/domain/vocab';
-import { applyQuizSent, pickQuizEntries, normalizeWritingKey } from '../src/domain/writing';
+import { applyQuizSent, pickQuizEntries, normalizeWritingKey, sameWritingAnswer } from '../src/domain/writing';
 import { buildMissions, summarize, computeStreak, lastDays, normalizeSettings, emptyDay, DEFAULT_SETTINGS, type DayRecord } from '../src/domain/missions';
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 
@@ -126,7 +126,23 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
       Object.assign(e, applyQuizSent(e, today));
       const d = day();
       if (!d.writingIds.includes(e.pageId)) days.set(today, { ...d, writingIds: [...d.writingIds, e.pageId] });
-      return [200, { entry: e, match: normalizeWritingKey(body.answer ?? '') === normalizeWritingKey(e.text), today: todayPayload() }];
+      return [200, { entry: e, match: sameWritingAnswer(body.answer ?? '', e.text), today: todayPayload() }];
+    }
+    case 'POST /api/review': {
+      // 미리보기용 가짜 AI 피드백 — 실제로는 Bedrock이 답을 본다
+      const answer = String(body.answer ?? '').trim();
+      return [200, {
+        review: {
+          verdict: 'minor',
+          corrected: w()?.text ?? answer,
+          korean: w()?.korean ?? '',
+          fixes: [{ from: answer.split(' ')[0] ?? '', to: (w()?.text ?? '').split(' ')[0] ?? '', why: '(미리보기) 주어가 3인칭 단수라 동사에 -s' }],
+          better: 'I have dance class at 8:30 tonight.',
+          betterWhy: '(미리보기) 수업이 정해진 일정이면 관사 없이 dance class도 자연스러워요.',
+          comment: '(미리보기) 셀 수 있는 단수 명사 앞에는 관사를 챙기기',
+        },
+        remaining: 149,
+      }];
     }
     case 'POST /api/writing/update': {
       const e = w();

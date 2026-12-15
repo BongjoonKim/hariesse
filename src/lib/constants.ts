@@ -61,6 +61,8 @@ export function ssmPaths(prefix: string) {
     // TOEFL Writing 문장 연습
     WRITING_NOTION_DATABASE_ID: `${prefix}/writing-notion-database-id`,
     WRITING_QUIZ_SIZE: `${prefix}/writing-quiz-size`,
+    /** Writing 교정·영작 피드백 전용 모델. 다이제스트(bedrock-model-id)보다 좋은 모델을 쓴다. */
+    WRITING_MODEL_ID: `${prefix}/writing-model-id`,
   } as const;
 }
 
@@ -104,4 +106,6 @@ export const DEFAULTS = {
   // TOEFL Writing: 하루 문제 수 / 실행 1회당 한국어·교정 채우기(Bedrock) 상한
   WRITING_QUIZ_SIZE: 5,
   WRITING_ENRICH_CAP: 30,
+  // Writing 교정·영작 피드백 모델 — 하루 몇 번뿐이라 비용보다 설명의 질을 본다 (2026-12-15, Sonnet 4.5 → Opus 5.5)
+  WRITING_MODEL_ID: 'global.anthropic.claude-opus-5-5',
 } as const;

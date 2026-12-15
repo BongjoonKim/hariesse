@@ -32,7 +32,7 @@ import {
   BOX_INTERVAL_DAYS,
   type ReviewResult,
 } from '../../domain/vocab';
-import { normalizeWritingKey, applyWritingEnrichment, applyQuizSent, pickQuizEntries } from '../../domain/writing';
+import { normalizeWritingKey, applyWritingEnrichment, applyQuizSent, pickQuizEntries, sameWritingAnswer } from '../../domain/writing';
 import {
   buildMissions,
   summarize,
@@ -381,7 +381,7 @@ async function attemptWriting(cfg: AppConfig, table: string, body: Body) {
   if (!day.writingIds.includes(pageId)) await putDay(table, { ...day, writingIds: [...day.writingIds, pageId] });
   return {
     entry: merged,
-    match: answer.trim() !== '' && normalizeWritingKey(answer) === normalizeWritingKey(entry.text),
+    match: sameWritingAnswer(answer, entry.text),
     today: await today(cfg, table),
   };
 }
@@ -434,7 +434,7 @@ async function review(cfg: AppConfig, table: string, body: Body): Promise<Review
   const used = (await getDay(table, date)).aiReviews ?? 0;
   if (used >= REVIEW_DAILY_CAP) throw new HttpError(429, '오늘 AI 검수 횟수를 다 썼어요. 내일 다시 해 주세요.');
 
-  const result = await reviewSentence(cfg.bedrockModelId, cfg.bedrockRegion, { answer, korean, reference, spoken: body.spoken === true });
+  const result = await reviewSentence(cfg.writingModelId, cfg.bedrockRegion, { answer, korean, reference, spoken: body.spoken === true });
   // 검수하는 동안 다른 요청이 하루 기록을 바꿨을 수 있어 다시 읽고 센다
   const day = await getDay(table, date);
   await putDay(table, { ...day, aiReviews: (day.aiReviews ?? 0) + 1 });
@@ -497,7 +497,7 @@ async function addWriting(
 
   let fields: WritingFields & { text: string } = { text, key: normalizeWritingKey(text), status: 'new', quizCount: 0, source };
   try {
-    const e = await enrichWriting(cfg.bedrockModelId, cfg.bedrockRegion, text);
+    const e = await enrichWriting(cfg.writingModelId, cfg.bedrockRegion, text);
     const update = applyWritingEnrichment({ text, quizCount: 0 }, e);
     if (update.text && isKnown(update.key!)) return undefined; // 고친 문장이 이미 있다
     fields = { ...fields, ...update, text: update.text ?? text };

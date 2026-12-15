@@ -111,7 +111,7 @@ async function enrichPending(cfg: AppConfig, table: string): Promise<number> {
     if (!needsWritingEnrichment(entry)) continue;
     let e;
     try {
-      e = await enrichWriting(cfg.bedrockModelId, cfg.bedrockRegion, entry.text, entry.korean);
+      e = await enrichWriting(cfg.writingModelId, cfg.bedrockRegion, entry.text, entry.korean);
     } catch (err) {
       console.warn(`writing enrich 실패 "${entry.text}": ${(err as Error).message}`);
       continue;
