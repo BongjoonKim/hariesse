@@ -23,6 +23,8 @@ export interface PipelineStackProps extends cdk.StackProps {
   learning?: boolean;
   /** TOEFL 단어장(VocabFn + 21:00 KST 복습) + Writing 연습(WritingFn + 12:00 KST 출제) 배포 여부. 기본 true. */
   vocab?: boolean;
+  /** 단어장·Writing 원본 테이블(WebStack). 없으면(-c web=false) VocabFn·WritingFn은 '저장소 없음'으로 아무것도 안 한다. */
+  studyTable?: dynamodb.ITable;
 }
 
 const SRC = path.join(__dirname, '..', '..', 'src', 'handlers');
@@ -81,12 +83,12 @@ export class PipelineStack extends cdk.Stack {
     const deliverFn = makeFn('DeliverFn', 'deliver', 5, 512);
     // 학습 레슨 — Bedrock 1회 + Telegram/Notion. 다이제스트 파이프라인과 독립. (-c learning=false 로 끌 수 있음)
     const learnFn = learning ? makeFn('LearnFn', 'learn', 3, 512) : undefined;
-    // TOEFL 단어장 — 기록(capture, Feedback이 비동기 호출) + 매일 복습. 원본 저장소는 Notion DB. (-c vocab=false 로 끌 수 있음)
+    // TOEFL 단어장 — 기록(capture, Feedback이 비동기 호출) + 매일 복습. 원본 저장소는 학습 테이블(WebStack). (-c vocab=false 로 끌 수 있음)
     // 복습 실행은 뜻 채우기(Bedrock) 최대 VOCAB_ENRICH_CAP건이 먼저 돌아서 넉넉히.
     const vocabFn = vocab ? makeFn('VocabFn', 'vocab', 5, 512) : undefined;
     // 비동기 재시도 끔 — capture가 재실행되면 같은 표현이 '또 헷갈림'으로 집계된다.
     vocabFn?.configureAsyncInvoke({ retryAttempts: 0 });
-    // TOEFL Writing — 매일 낮 문장 5개 출제. 원본은 Notion DB. 실행 1회에 한국어·교정 채우기(Bedrock) 최대 WRITING_ENRICH_CAP건이 먼저 돌아서 넉넉히.
+    // TOEFL Writing — 매일 낮 문장 5개 출제. 원본은 학습 테이블. 실행 1회에 한국어·교정 채우기(Bedrock) 최대 WRITING_ENRICH_CAP건이 먼저 돌아서 넉넉히.
     const writingFn = vocab ? makeFn('WritingFn', 'writing', 10, 512) : undefined;
     // 재시도되면 같은 문제가 두 번 온다.
     writingFn?.configureAsyncInvoke({ retryAttempts: 0 });
@@ -126,6 +128,11 @@ export class PipelineStack extends cdk.Stack {
     }
     if (writingFn) {
       profileTable.grantReadWriteData(writingFn); // 정기 출제일 = pk 'WRITING'
+    }
+    for (const fn of [vocabFn, writingFn]) {
+      if (!fn || !props.studyTable) continue;
+      fn.addEnvironment(ENV.STUDY_TABLE, props.studyTable.tableName);
+      props.studyTable.grantReadWriteData(fn);
     }
 
     // Bedrock (curate, learn) — foundation model + 교차리전 추론 프로파일

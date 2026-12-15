@@ -19,6 +19,8 @@ export interface ApiStackProps extends cdk.StackProps {
   vocabFn?: lambda.IFunction;
   /** TOEFL Writing Lambda (PipelineStack) — /writing 명령을 비동기로 넘긴다. 없으면 명령 무시. */
   writingFn?: lambda.IFunction;
+  /** 단어장 원본 테이블(WebStack) — 복습 버튼(알아요/몰라요/삭제)이 여기에 쓴다 */
+  studyTable?: dynamodb.ITable;
 }
 
 /**
@@ -52,6 +54,7 @@ export class ApiStack extends cdk.Stack {
         ...(stage ? { [ENV.STAGE]: stage } : {}),
         ...(vocabFn ? { [ENV.VOCAB_FUNCTION_NAME]: vocabFn.functionName } : {}),
         ...(writingFn ? { [ENV.WRITING_FUNCTION_NAME]: writingFn.functionName } : {}),
+        ...(props.studyTable ? { [ENV.STUDY_TABLE]: props.studyTable.tableName } : {}),
       },
       bundling: {
         externalModules: ['@aws-sdk/*'],
@@ -80,6 +83,7 @@ export class ApiStack extends cdk.Stack {
     articlesTable.grantReadWriteData(feedbackFn);
     sourcesTable.grantReadWriteData(feedbackFn);
     profileTable.grantReadWriteData(feedbackFn);
+    props.studyTable?.grantReadWriteData(feedbackFn);
     vocabFn?.grantInvoke(feedbackFn);
     writingFn?.grantInvoke(feedbackFn);
 

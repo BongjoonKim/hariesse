@@ -1,6 +1,6 @@
 import type { Mission, MissionSettings, DaySummary } from '../domain/missions';
 import type { TechArticle } from './study-store';
-import type { VocabEntry, WritingEntry } from './types';
+import type { SentenceReview, VocabEntry, WritingEntry } from './types';
 
 /** 웹 API 응답 형식 — WebFn(src/handlers/web)과 프론트(web/src)가 같이 쓴다. 타입만 둔다. */
 
@@ -23,8 +23,6 @@ export interface TodayPayload {
   quizIds: string[];
   /** 오늘 읽음으로 표시한 글 */
   techIds: string[];
-  /** 마지막 Notion 동기화 시각 (ISO). 한 번도 안 했으면 없음 */
-  syncedAt?: string;
 }
 
 export interface LibraryPayload {
@@ -58,4 +56,11 @@ export interface AddOutcome {
   writing?: WritingEntry;
 }
 
-export type { TechArticle, Mission, MissionSettings, DaySummary, VocabEntry, WritingEntry };
+/** `POST /api/review` 응답 */
+export interface ReviewPayload {
+  review: SentenceReview;
+  /** 오늘 남은 AI 검수 횟수 */
+  remaining: number;
+}
+
+export type { SentenceReview, TechArticle, Mission, MissionSettings, DaySummary, VocabEntry, WritingEntry };

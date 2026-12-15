@@ -2,6 +2,42 @@
 
 새 세션에서 이 프로젝트를 이어받기 위한 문서.
 
+> 📱 **2026-12-14 iOS 앱 "hariesse" — 디자인 시안 + 방향 결정 (코드 없음, 구현 전).**
+> 사용자 요청: Telegram으로 받던 학습을 nadeliv iOS 앱처럼 앱에서 계속 공부하고 싶다. 백엔드는 지금 것(WebFn·학습 테이블)을 쓴다.
+> - **앱의 목적(사용자 말)**: TOEFL 복습을 돕는 것 + **내가 생각해서 문장을 만들고 말하는 역량**을 기르는 것. 있는 문장을 해석하는 수준이 아니라
+>   일상·시험에서 쓸 말을 직접 머릿속에서 만들어 적고 **검수**받는 게 핵심. 중국어·프랑스어도 같은 맥락.
+> - **탭 4개**: 기술(Telegram 기술 정보) · TOEFL · 중국어 · 프랑스어(말하기·작문). **TOEFL 탭부터 개발.**
+> - **TOEFL 탭 화면**(시안): 홈(오늘의 미션: 해석 연습·영작 연습·새 문장 쓰기) / 해석 연습(영어 문장 → 탭하면 해석·핵심 표현) /
+>   영작 연습(한국어만 보고 쓰기 → **AI가 맞는지 판정**, 저번에 쓴 문장과 비교) / 새 문장 쓰기(직접 쓰기·본 문장 저장·한국어만 3가지 입력 → AI 검수 → 저장하면 복습에 들어감) /
+>   내 문장(모은 문장·내가 쓴 문장·표현) / 기록(연속 기록·18주 달력·박스별·하루 목표) / 로그인.
+>   "단어장"이 아니라 **문장 중심**이다(사용자 정정). 입력은 앱 또는 Telegram.
+> - **결정(사용자 선택, 2026-12-14): 문장의 원본은 Notion이 아니라 DB.** 지금 규칙("Notion이 원본, 학습 테이블은 사본", CLAUDE.md)은 앱 구현 때 뒤집는다 —
+>   구현 PR에서 CLAUDE.md 가드레일·동기화(`syncFromNotion`)·VocabFn/WritingFn의 Notion 쓰기를 같이 바꿀 것. **아직 코드는 그대로 Notion 원본이다.**
+>   **Notion은 입력 창구로도 두지 않는다(사용자 결정).** 입력은 앱과 Telegram만. Notion에 이미 있는 행(단어장 151·Writing 70, 11/22 기준)은 DB로 한 번 옮기고 끝.
+> - **만들기로 한 것(사용자 결정)**: ① 영작 답을 AI가 판정하는 API. ② **말하기 연습** — 한국어만 보고 말하면 글자로 바꿔 AI가 검수, 모범 문장 듣기(시안에 화면 있음.
+>   시안은 음성 인식을 기기 안에서 하는 것으로 가정 — 구현 때 확인). ③ 본 문장 → 영어+해석 저장(지금 VocabFn capture와 겹침, 문장 단위로 정리 필요).
+> - **앱 리포는 따로 만든다**(nadeliv-ios처럼). 사용자가 리포를 만들어 알려 주기로 함 — 그 전에는 앱 코드를 이 리포에 두지 말 것.
+> - **앱 로그인 토큰(사용자 확정 2026-12-14)**: 지금 웹은 비밀번호 → HMAC 서명 세션 토큰(30일)을 `hs` 쿠키로 준다(`web-auth.ts`). 앱은 같은 토큰을 `/api/login` 응답 본문으로 받아
+>   **키체인**에 두고 `Authorization: Bearer`로 보낸다(WebFn이 쿠키와 헤더 둘 다 받게). 비밀번호 자체는 기기에 저장하지 않는다. Face ID는 키체인 항목을 여는 잠금.
+>   만료 전에 쓰면 새 토큰으로 갈아 주는 방식(슬라이딩)으로 재로그인을 줄인다. 비밀번호를 바꾸면 서명 키가 바뀌어 모든 기기가 풀린다(지금과 같음).
+> - **백엔드 1차 (develop PR, Prod 미반영)**: ① 앱 토큰 — `/api/login` `client:"app"` → 본문 `{token, expiresAt}`, `Authorization: Bearer`/`x-hariesse-token` 인증, `POST /api/session/refresh`.
+>   ② `POST /api/review` `{answer, korean?, pageId?, spoken?}` → `{review:{verdict: correct|minor|wrong, corrected, korean, fixes[], comment?}, remaining}` (판정만, 저장 안 함, 하루 150회).
+>   검증: tsc, 단위테스트 275개. **배포 후 확인할 것**: CloudFront가 `Authorization` 헤더를 WebFn까지 넘기는지(안 넘기면 앱은 `x-hariesse-token`을 쓴다 — 둘 다 받게 해 둠), 실제 Bedrock 판정 품질.
+>   **아직 안 한 것**: 말하기·해석 미션 집계, 본 문장(영어+해석) 저장 API, 앱(iOS) 자체.
+> - **백엔드 2차 — DB 원본 전환 (develop PR, Prod 미반영)**: 단어장·Writing의 원본 = 학습 테이블. `study-store.ts`에 원본 CRUD(`updateEntry`는 준 칸만 갱신, 삭제는 TRASH 파티션으로 이동, 새 id는 32자 hex).
+>   WebFn·VocabFn·WritingFn·Feedback이 전부 이 테이블에 쓴다(Notion 쓰기 제거). WebStack의 30분 동기화 스케줄·`/api/sync`·웹의 "지금 동기화" 제거. bin에서 WebStack을 먼저 만들고 `studyTable`을 Pipeline·Api에 넘긴다.
+>   검증: tsc, 단위테스트 277개, `cdk synth`·`synth:design`. **VocabFn·WritingFn 핸들러는 단위테스트가 없다 — 배포 후 Telegram으로 직접 확인해야 한다.**
+>   ⚠️ **Prod 머지(배포) 절차 — 순서대로**:
+>   1. 머지 직전에 지금 코드로 마지막 동기화: `aws lambda invoke --function-name <WebFn> --payload '{"type":"sync"}' --cli-binary-format raw-in-base64-out /dev/stdout` (Notion → 테이블. 배포 후에는 이 호출이 거절된다).
+>   2. develop → Prod 머지. 배포 순서는 CDK가 Web → Pipeline → Api로 잡는다(Web이 테이블 export를 먼저 만든다).
+>   3. 배포 후 `scripts/import-notion-to-study.ts`를 dry-run으로 돌려 1~2 사이에 Notion에만 생긴 행이 있는지 본다. 있으면 `--apply` (없는 id만 넣는다).
+>   4. 확인: Telegram에 영어 표현 보내기 → 카드 답장 + 웹 단어장에 바로 보이는지 / `/review` → 버튼(알아요·몰라요)이 웹 박스에 반영되는지 / `/writing` 출제 / 웹에서 표현 수정·삭제.
+>   5. 그 뒤로는 Notion "TOEFL Vocab"·"TOEFL Writing"에 적어도 반영되지 않는다(옛 원본, 보관용).
+>   되돌리려면: Prod를 이전 커밋으로 되돌려 배포하면 Notion 원본으로 돌아가지만, 전환 뒤 DB에만 쌓인 변경은 Notion에 없다 — 첫 동기화가 그 변경을 지운다. 되돌리기 전에 테이블을 백업할 것.
+> - **앱 리포 (2026-12-15)**: `https://github.com/BongjoonKim/hariesse-ios` (`develop`). 로그인 + TOEFL 탭(해석·영작·말하기·새 문장·내 문장·기록) 첫 골격을 올림. 시뮬레이터 + 가짜 백엔드로만 확인했다.
+>   앱이 운영 서버에 붙으려면 #33·#34가 Prod에 배포돼야 한다(앱용 토큰·`/api/review`). 상태·규칙은 그 리포의 `CLAUDE.md`.
+> - 시안: Claude 디자인 캔버스 "hariesse 앱 디자인"(`https://claude.ai/artifact/5RXB4c4M4zdmrgGFQZCuer`, 소유자만 열림). 룩은 웹과 같은 밝은 종이색 + 초록(nadeliv 다크 세이지 아님), 영어는 세리프.
+
 > 🌐 **2026-11-22 웹 "오늘의 미션" 증분 — 2026-11-22 배포 완료** (PR #26 → develop 095590c, Prod PR #28 → dd7d03a, Deploy 워크플로 성공).
 > 배포 확인: 스택 `HariesseWeb` CREATE_COMPLETE, `WebFn` = `HariesseWeb-WebFn0533AA85-6l8F4eEQ9Lzl`, 학습 테이블 = `HariesseWeb-StudyED7BE9FA-18C7T239NKHFN`, CloudFront `d34mgdzf9157iq.cloudfront.net`.
 > `https://hariesse.nadeliv.com/` 200(index·app.js·style.css), 쿠키 없는 `/api/today`·`/api/sync` 401, http → https 301. 첫 동기화 수동 invoke(`{"type":"sync"}`) → 단어장 151행·Writing 70행 사본 생성.

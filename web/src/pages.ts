@@ -1,5 +1,5 @@
 import { h, md, weekdayIndex, type Child } from './dom';
-import { act, api, load, rerender, state, sync, toast } from './app';
+import { act, api, load, rerender, state, toast } from './app';
 import type { TechArticle, TechPayload, TodayPayload } from '../../src/lib/web-types';
 
 /** 읽기(기술 글) · 기록(연속 기록·통계·설정) · 로그인 화면. */
@@ -129,17 +129,12 @@ export function meView(): Child {
     ),
     h('div', { class: 'section-title' }, '하루 목표'),
     settingsCard(t),
-    h('div', { class: 'section-title' }, '동기화'),
+    h('div', { class: 'section-title' }, '데이터'),
     h(
       'div',
       { class: 'card stack' },
-      h('p', { class: 'small muted' }, '원본은 Notion이에요. Telegram·Notion에서 바꾼 내용은 30분마다(또는 아래 버튼으로) 여기에 반영돼요.'),
-      h(
-        'div',
-        { class: 'row' },
-        h('span', { class: 'grow small muted' }, t.syncedAt ? `마지막 동기화 ${new Date(t.syncedAt).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : '아직 동기화한 적이 없어요'),
-        h('button', { class: 'btn ghost sm', disabled: state.syncing, onclick: () => void sync() }, state.syncing ? '맞추는 중…' : '지금 동기화')
-      )
+      h('p', { class: 'small muted' }, '표현과 문장은 hariesse에 바로 저장돼요. Telegram에서 적거나 답한 것도 여기에 곧바로 보여요.'),
+      h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'btn ghost sm', onclick: () => void load() }, '새로 고침'))
     ),
     h(
       'div',

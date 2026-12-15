@@ -70,6 +70,8 @@ export interface DayRecord {
   /** 읽음으로 표시한 글 (articleId 또는 lesson:<id>) */
   techIds: string[];
   book?: { done: boolean; memo?: string };
+  /** 오늘 AI 검수(`/api/review`)를 부른 횟수 — 하루 상한용 */
+  aiReviews?: number;
   /** 마지막으로 계산한 결과 — 연속 기록·달력용 */
   done?: number;
   total?: number;

@@ -1,5 +1,5 @@
 /**
- * WebFn 핸들러 — 인증·CSRF·라우팅과 미션 계산이 실제로 이어지는지. AWS·Notion·Bedrock은 전부 가짜.
+ * WebFn 핸들러 — 인증·CSRF·라우팅과 미션 계산이 실제로 이어지는지. AWS(학습 테이블)·Bedrock은 전부 가짜.
  */
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 import type { DayRecord } from '../src/domain/missions';
@@ -18,7 +18,7 @@ const db = {
   days: new Map<string, DayRecord>(),
   meta: new Map<string, unknown>(),
 };
-const notion = { vocabUpdates: [] as unknown[], writingUpdates: [] as unknown[], archived: [] as string[] };
+const store = { updates: [] as { kind: string; pageId: string; fields: unknown }[], trashed: [] as string[] };
 
 jest.mock('../src/lib/config', () => ({
   getConfig: async () => ({
@@ -29,39 +29,48 @@ jest.mock('../src/lib/config', () => ({
     vocabNotionDatabaseId: 'vdb',
     writingNotionDatabaseId: 'wdb',
   }),
-  getNotionToken: async () => 'notion-token',
   getWebPassword: async () => PASSWORD,
 }));
 jest.mock('../src/lib/dynamo', () => ({ getLearningProgress: async () => undefined }));
-jest.mock('../src/lib/bedrock', () => ({ enrichWriting: async () => ({ korean: '나는 간다.', corrected: 'I go.', note: '대문자' }) }));
+const reviewCalls: unknown[] = [];
+jest.mock('../src/lib/bedrock', () => ({
+  enrichWriting: async () => ({ korean: '나는 간다.', corrected: 'I go.', note: '대문자' }),
+  reviewSentence: async (_m: string, _r: string, input: { answer: string }) => {
+    reviewCalls.push(input);
+    return { verdict: 'minor', corrected: 'I go.', korean: '나는 간다.', fixes: [{ from: 'goes', to: 'go', why: '1인칭' }] };
+  },
+}));
 jest.mock('../src/lib/vocab-capture', () => ({
-  captureExpression: async (_d: unknown, input: { text: string }, today: string) => ({
-    entry: { pageId: 'f'.repeat(32), text: input.text, meaning: '뜻', tags: [], box: 0, missCount: 0, createdDate: today, status: 'learning' },
-    repeated: false,
-  }),
-}));
-jest.mock('../src/lib/notion-vocab', () => ({
-  getVocabPage: async (_t: string, pageId: string) => db.vocab.find((e) => e.pageId === pageId),
-  updateVocabPage: async (_t: string, pageId: string, fields: unknown) => void notion.vocabUpdates.push({ pageId, fields }),
-  archiveVocabPage: async (_t: string, pageId: string) => void notion.archived.push(pageId),
-}));
-jest.mock('../src/lib/notion-writing', () => ({
-  createWritingPage: async () => 'e'.repeat(32),
-  updateWritingPage: async (_t: string, pageId: string, fields: unknown) => void notion.writingUpdates.push({ pageId, fields }),
+  captureExpression: async (_d: unknown, input: { text: string }, today: string) => {
+    const entry = { pageId: 'f'.repeat(32), text: input.text, meaning: '뜻', tags: [], box: 0, missCount: 0, createdDate: today, status: 'learning' as const };
+    db.vocab.push(entry);
+    return { entry, repeated: false };
+  },
 }));
 jest.mock('../src/lib/study-store', () => {
-  const put = <T extends { pageId: string }>(list: T[], e: T) => {
-    const i = list.findIndex((x) => x.pageId === e.pageId);
-    if (i === -1) list.push(e);
-    else list[i] = e;
-  };
+  const listOf = (kind: string): { pageId: string }[] => (kind === 'VOCAB' ? db.vocab : db.writing);
   return {
     listVocab: async () => [...db.vocab],
     listWriting: async () => [...db.writing],
-    getMirrorEntry: async (_t: string, kind: string, pageId: string) => (kind === 'VOCAB' ? db.vocab : db.writing).find((e) => e.pageId === pageId),
-    putMirrorEntry: async (_t: string, kind: string, e: VocabEntry & WritingEntry) => put<{ pageId: string }>(kind === 'VOCAB' ? db.vocab : db.writing, e),
-    deleteMirrorEntry: async (_t: string, _k: string, pageId: string) => void (db.vocab = db.vocab.filter((e) => e.pageId !== pageId)),
-    syncFromNotion: async () => ({ at: 'now' }),
+    getEntry: async (_t: string, kind: string, pageId: string) => listOf(kind).find((e) => e.pageId === pageId),
+    updateEntry: async (_t: string, kind: string, pageId: string, fields: Record<string, unknown>) => {
+      const list = listOf(kind);
+      const i = list.findIndex((e) => e.pageId === pageId);
+      if (i === -1) return undefined;
+      store.updates.push({ kind, pageId, fields });
+      list[i] = { ...list[i], ...fields };
+      return list[i];
+    },
+    trashEntry: async (_t: string, _k: string, pageId: string) => {
+      store.trashed.push(pageId);
+      db.vocab = db.vocab.filter((e) => e.pageId !== pageId);
+      return true;
+    },
+    createWriting: async (_t: string, fields: Partial<WritingEntry> & { text: string }, today: string) => {
+      const entry: WritingEntry = { quizCount: 0, ...fields, pageId: 'e'.repeat(32), createdDate: today };
+      db.writing.push(entry);
+      return entry;
+    },
     getDay: async (_t: string, date: string) => db.days.get(date) ?? { date, writingIds: [], techIds: [] },
     putDay: async (_t: string, day: DayRecord) => void db.days.set(day.date, day),
     listDaysSince: async () => [...db.days.values()],
@@ -75,11 +84,11 @@ import { handler } from '../src/handlers/web';
 
 type Res = { statusCode: number; body: string; cookies?: string[] };
 
-async function call(method: string, path: string, body?: unknown, opts: { cookie?: string; csrf?: boolean } = {}) {
+async function call(method: string, path: string, body?: unknown, opts: { cookie?: string; csrf?: boolean; headers?: Record<string, string> } = {}) {
   const res = (await handler({
     requestContext: { http: { method } },
     rawPath: path,
-    headers: opts.csrf === false ? {} : { 'x-hariesse': '1' },
+    headers: { ...(opts.csrf === false ? {} : { 'x-hariesse': '1' }), ...opts.headers },
     cookies: opts.cookie ? [opts.cookie] : [],
     body: body === undefined ? undefined : JSON.stringify(body),
   })) as Res;
@@ -109,9 +118,9 @@ beforeEach(() => {
   db.writing = [sentence(1), sentence(2)];
   db.days.clear();
   db.meta.clear();
-  notion.vocabUpdates = [];
-  notion.writingUpdates = [];
-  notion.archived = [];
+  store.updates = [];
+  store.trashed = [];
+  reviewCalls.length = 0;
 });
 
 describe('인증', () => {
@@ -163,12 +172,12 @@ describe('오늘의 미션', () => {
     expect(data.history[125].date).toBe(TODAY);
   });
 
-  it('복습 답 → Notion 갱신 + 미션 진행', async () => {
+  it('복습 답 → 학습 테이블 갱신 + 미션 진행', async () => {
     const cookie = await loginCookie();
     const res = await call('POST', '/api/vocab/review', { pageId: id(1), result: 'know' }, { cookie });
     expect(res.status).toBe(200);
     expect(res.data.entry).toMatchObject({ box: 2, lastReviewed: TODAY, nextReview: addDays(TODAY, 3) });
-    expect(notion.vocabUpdates).toHaveLength(1);
+    expect(store.updates).toHaveLength(1);
     expect(res.data.today.dueIds).toEqual([id(2)]);
     expect(res.data.today.missions[0]).toMatchObject({ id: 'vocab', goal: 2, done: 1 });
   });
@@ -177,7 +186,7 @@ describe('오늘의 미션', () => {
     const cookie = await loginCookie();
     const know = await call('POST', '/api/vocab/review', { pageId: id(3), result: 'know' }, { cookie });
     expect(know.data.changed).toBe(false);
-    expect(notion.vocabUpdates).toHaveLength(0);
+    expect(store.updates).toHaveLength(0);
     const forgot = await call('POST', '/api/vocab/review', { pageId: id(3), result: 'forgot' }, { cookie });
     expect(forgot.data.entry).toMatchObject({ box: 1, missCount: 1, nextReview: addDays(TODAY, 1) });
   });
@@ -232,7 +241,7 @@ describe('등록 · 수정', () => {
     const cookie = await loginCookie();
     const res = await call('POST', '/api/vocab/update', { pageId: id(1), fields: { meaning: ' 새 뜻 ', note: '' } }, { cookie });
     expect(res.data.entry).toMatchObject({ meaning: '새 뜻', text: 'word1' });
-    expect(notion.vocabUpdates[0]).toEqual({ pageId: id(1), fields: { meaning: '새 뜻', note: undefined } });
+    expect(store.updates[0]).toEqual({ kind: 'VOCAB', pageId: id(1), fields: { meaning: '새 뜻', note: undefined } });
     expect((await call('POST', '/api/vocab/update', { pageId: id(1), fields: { text: 'Word2' } }, { cookie })).status).toBe(409);
   });
 
@@ -242,13 +251,97 @@ describe('등록 · 수정', () => {
     expect(res.data.entry.status).toBe('mastered');
     expect(res.data.today.dueIds).toEqual([id(2)]);
     await call('POST', '/api/vocab/delete', { pageId: id(2) }, { cookie });
-    expect(notion.archived).toEqual([id(2)]);
+    expect(store.trashed).toEqual([id(2)]);
     expect(db.vocab.map((e) => e.pageId)).not.toContain(id(2));
   });
 });
 
 describe('동기화 호출', () => {
-  it('HTTP가 아닌 이벤트(스케줄)는 동기화만 한다', async () => {
-    expect(await handler({ type: 'sync' })).toEqual({ at: 'now' });
+  it('HTTP가 아닌 이벤트(옛 동기화 스케줄)는 아무것도 바꾸지 않고 거절한다', async () => {
+    const res = (await handler({ type: 'sync' })) as Res;
+    expect(res.statusCode).toBe(400);
+    expect(store.updates).toHaveLength(0);
+  });
+
+  it('/api/sync 는 없어졌다', async () => {
+    expect((await call('POST', '/api/sync', {}, { cookie: await loginCookie() })).status).toBe(404);
+  });
+});
+
+describe('앱 토큰', () => {
+  const appLogin = async () => (await call('POST', '/api/login', { password: PASSWORD, client: 'app' })).data as { token: string; expiresAt: number };
+
+  it('client=app 로그인은 쿠키 없이 토큰을 본문으로 준다', async () => {
+    const res = await call('POST', '/api/login', { password: PASSWORD, client: 'app' });
+    expect(res.status).toBe(200);
+    expect(res.cookies).toBeUndefined();
+    expect(res.data.token).toMatch(/^v1\.\d+\.[0-9a-f]{64}$/);
+    expect(res.data.expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it('웹 로그인 응답 본문에는 토큰이 없다', async () => {
+    const res = await call('POST', '/api/login', { password: PASSWORD });
+    expect(res.data.token).toBeUndefined();
+  });
+
+  it('Authorization: Bearer 와 x-hariesse-token 둘 다 받는다', async () => {
+    const { token } = await appLogin();
+    expect((await call('GET', '/api/today', undefined, { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+    expect((await call('GET', '/api/today', undefined, { headers: { 'x-hariesse-token': token } })).status).toBe(200);
+    expect((await call('GET', '/api/today', undefined, { headers: { authorization: 'Bearer v1.9999999999999.' + '0'.repeat(64) } })).status).toBe(401);
+  });
+
+  it('토큰으로 불러도 POST는 x-hariesse 헤더가 필요하다', async () => {
+    const { token } = await appLogin();
+    const res = await call('POST', '/api/session/refresh', {}, { csrf: false, headers: { authorization: `Bearer ${token}` } });
+    expect(res.status).toBe(403);
+  });
+
+  it('refresh는 앱에 새 토큰을, 웹에 새 쿠키를 준다', async () => {
+    const { token } = await appLogin();
+    const app = await call('POST', '/api/session/refresh', {}, { headers: { authorization: `Bearer ${token}` } });
+    expect(app.status).toBe(200);
+    expect(app.data.token).toMatch(/^v1\./);
+    expect(app.cookies).toBeUndefined();
+    const web = await call('POST', '/api/session/refresh', {}, { cookie: await loginCookie() });
+    expect(web.data.token).toBeUndefined();
+    expect(web.cookies![0]).toMatch(/^hs=v1\./);
+  });
+});
+
+describe('AI 검수', () => {
+  it('로그인 없이는 401', async () => {
+    expect((await call('POST', '/api/review', { answer: 'I goes.' })).status).toBe(401);
+  });
+
+  it('답을 판정하고 오늘 횟수를 센다', async () => {
+    const cookie = await loginCookie();
+    const res = await call('POST', '/api/review', { answer: ' I goes. ', korean: '나는 간다.', spoken: true }, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.data.review.verdict).toBe('minor');
+    expect(res.data.remaining).toBe(149);
+    expect(reviewCalls[0]).toEqual({ answer: 'I goes.', korean: '나는 간다.', reference: undefined, spoken: true });
+    expect(db.days.get(TODAY)!.aiReviews).toBe(1);
+  });
+
+  it('pageId를 주면 저장된 문장의 한국어·영어를 기준으로 삼는다', async () => {
+    const cookie = await loginCookie();
+    await call('POST', '/api/review', { answer: 'I wrote a sentence.', pageId: id(101) }, { cookie });
+    expect(reviewCalls[0]).toEqual({ answer: 'I wrote a sentence.', korean: '문장 1', reference: 'I wrote sentence 1.', spoken: false });
+    expect((await call('POST', '/api/review', { answer: 'Hi.', pageId: id(999) }, { cookie })).status).toBe(404);
+  });
+
+  it('영어가 없거나 너무 긴 답은 Bedrock을 부르지 않고 400', async () => {
+    const cookie = await loginCookie();
+    expect((await call('POST', '/api/review', { answer: '안녕하세요' }, { cookie })).status).toBe(400);
+    expect((await call('POST', '/api/review', { answer: 'a'.repeat(601) }, { cookie })).status).toBe(400);
+    expect(reviewCalls).toHaveLength(0);
+  });
+
+  it('하루 상한을 넘으면 429', async () => {
+    const cookie = await loginCookie();
+    db.days.set(TODAY, { date: TODAY, writingIds: [], techIds: [], aiReviews: 150 });
+    expect((await call('POST', '/api/review', { answer: 'I go.' }, { cookie })).status).toBe(429);
+    expect(reviewCalls).toHaveLength(0);
   });
 });

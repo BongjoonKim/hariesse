@@ -10,6 +10,8 @@ import {
   LOGIN_MAX_FAILS,
   LOGIN_LOCK_MS,
   SESSION_TTL_MS,
+  bearerToken,
+  sessionExpiry,
 } from '../src/domain/web-auth';
 import { randomBytes } from 'crypto';
 
@@ -82,5 +84,29 @@ describe('로그인 잠금', () => {
   });
   it('성공하면 초기화', () => {
     expect(nextLoginState({ fails: 3 }, true, NOW)).toEqual({ fails: 0 });
+  });
+});
+
+describe('앱 토큰 헤더', () => {
+  it('Authorization: Bearer 에서 토큰을 꺼낸다 (헤더 이름·Bearer 대소문자 무시)', () => {
+    expect(bearerToken({ authorization: 'Bearer abc' })).toBe('abc');
+    expect(bearerToken({ Authorization: 'bearer  abc ' })).toBe('abc');
+  });
+
+  it('x-hariesse-token 도 받고, Authorization이 Bearer가 아니면 그쪽을 쓴다', () => {
+    expect(bearerToken({ 'x-hariesse-token': ' abc ' })).toBe('abc');
+    expect(bearerToken({ authorization: 'Basic zzz', 'X-Hariesse-Token': 'abc' })).toBe('abc');
+  });
+
+  it('없으면 undefined', () => {
+    expect(bearerToken(undefined)).toBeUndefined();
+    expect(bearerToken({ authorization: 'Bearer ', 'x-hariesse-token': ' ' })).toBeUndefined();
+  });
+
+  it('sessionExpiry는 토큰의 만료 시각을 읽는다', () => {
+    const key = sessionKey('password-1234');
+    expect(sessionExpiry(signSession(key, 1000, 500))).toBe(1500);
+    expect(sessionExpiry('nope')).toBeUndefined();
+    expect(sessionExpiry(undefined)).toBeUndefined();
   });
 });

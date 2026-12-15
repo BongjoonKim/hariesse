@@ -84,7 +84,7 @@ function todayPayload() {
     history: lastDays(today, 126).map((date) => ({ date, done: days.get(date)?.done ?? 0, total: days.get(date)?.total ?? 0, complete: Boolean(days.get(date)?.complete) })),
     settings, book: d.book, dueIds: due.map((e) => e.pageId),
     quizIds: quizAll.filter((e) => !d.writingIds.includes(e.pageId)).map((e) => e.pageId),
-    techIds: d.techIds, syncedAt: new Date().toISOString(),
+    techIds: d.techIds,
   };
 }
 
@@ -107,7 +107,6 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
     case 'GET /api/today': return [200, todayPayload()];
     case 'GET /api/library': return [200, { vocab, writing }];
     case 'GET /api/tech': return [200, TECH];
-    case 'POST /api/sync': return [200, { today: todayPayload(), library: { vocab, writing } }];
     case 'POST /api/vocab/review': {
       const e = v();
       const due = e.status !== 'mastered' && e.nextReview !== undefined && e.nextReview <= today;

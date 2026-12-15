@@ -1,5 +1,5 @@
 import { enrichVocab } from './bedrock';
-import { findVocabByKey, createVocabPage, updateVocabPage, type VocabFields } from './notion-vocab';
+import { findVocabByKey, createVocab, updateEntry, type VocabFields } from './study-store';
 import {
   normalizeVocabKey,
   fillFromEnrichment,
@@ -13,15 +13,15 @@ import type { VocabEnrichment, VocabEntry, VocabKind, VocabOrigin } from './type
 
 /**
  * 표현 1건 저장 — Telegram(VocabFn)과 웹(WebFn)이 같이 쓴다.
- * 이미 있으면 헷갈린 횟수 +1, 없으면 Bedrock으로 빈 칸을 채워 Notion에 새 행.
+ * 이미 있으면 헷갈린 횟수 +1, 없으면 Bedrock으로 빈 칸을 채워 학습 테이블에 새 행.
  * 오타는 고친 철자로 저장한다(원문은 남기지 않는다). 알림(Telegram 카드 등)은 호출한 쪽 몫.
  */
 
 export interface CaptureDeps {
   modelId: string;
   region: string;
-  notionToken: string;
-  databaseId: string;
+  /** 학습 테이블 이름 */
+  table: string;
 }
 
 export interface CaptureOutcome {
@@ -59,18 +59,18 @@ export async function captureExpression(
       ...applyRepeatCapture(existing, today),
       tags: [...new Set([...existing.tags, ...input.tags])],
     };
-    await updateVocabPage(deps.notionToken, existing.pageId, fields);
-    return { entry: { ...existing, ...fields }, repeated: true };
+    const saved = await updateEntry<VocabEntry>(deps.table, 'VOCAB', existing.pageId, fields);
+    return { entry: saved ?? { ...existing, ...fields }, repeated: true };
   };
 
-  const existing = await findVocabByKey(deps.notionToken, deps.databaseId, normalizeVocabKey(input.text));
+  const existing = await findVocabByKey(deps.table, normalizeVocabKey(input.text));
   if (existing) return repeat(existing);
 
   const e = await tryEnrich(deps, input.text, input.kind, input.meaning);
   // 오타가 있으면 고친 철자로 저장한다. 사용자가 `::`로 직접 쓴 뜻은 그대로 둔다.
   const correction = e ? detectSpellingCorrection(input.text, e) : undefined;
   if (correction) {
-    const dup = await findVocabByKey(deps.notionToken, deps.databaseId, correction.key);
+    const dup = await findVocabByKey(deps.table, correction.key);
     if (dup) {
       console.log(`vocab capture: "${input.text}" → "${correction.text}" 은 이미 있는 표현`);
       return repeat(dup);
@@ -78,7 +78,7 @@ export async function captureExpression(
   }
   const enriched = e ? fillFromEnrichment({ meaning: input.meaning }, e) : undefined;
   if (enriched) enriched.note = stripSpellingNote(enriched.note);
-  const fields: VocabFields = {
+  const fields: VocabFields & { text: string } = {
     text: correction?.text ?? input.text,
     key: correction?.key ?? normalizeVocabKey(input.text),
     kind: correction?.kind ?? input.kind,
@@ -90,7 +90,6 @@ export async function captureExpression(
     status: enriched ? 'learning' : 'new',
   };
   if (correction) console.log(`vocab capture: 철자 교정 "${input.text}" → "${correction.text}"`);
-  const pageId = await createVocabPage(deps.notionToken, deps.databaseId, fields);
-  const entry: VocabEntry = { pageId, tags: [], box: 0, missCount: 0, text: fields.text!, createdDate: today, ...fields };
+  const entry = await createVocab(deps.table, fields, today);
   return { entry, repeated: false, spelling: correction?.label };
 }
