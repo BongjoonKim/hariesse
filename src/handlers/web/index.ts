@@ -1,7 +1,7 @@
 import { getConfig, getNotionToken, getWebPassword, type AppConfig } from '../../lib/config';
 import { ENV } from '../../lib/constants';
 import { getLearningProgress } from '../../lib/dynamo';
-import { enrichWriting } from '../../lib/bedrock';
+import { enrichWriting, reviewSentence } from '../../lib/bedrock';
 import { captureExpression } from '../../lib/vocab-capture';
 import { getVocabPage, updateVocabPage, archiveVocabPage, type VocabFields } from '../../lib/notion-vocab';
 import { createWritingPage, updateWritingPage, type WritingFields } from '../../lib/notion-writing';
@@ -53,18 +53,21 @@ import {
   verifySession,
   parseCookies,
   sessionCookie,
+  bearerToken,
+  sessionExpiry,
   loginGate,
   nextLoginState,
   type LoginState,
 } from '../../domain/web-auth';
 import { CURRICULUM } from '../../domain/curriculum';
 import { findLesson } from '../../domain/learning';
-import type { AddOutcome, LibraryPayload, TechPayload, TodayPayload } from '../../lib/web-types';
+import type { AddOutcome, LibraryPayload, ReviewPayload, TechPayload, TodayPayload } from '../../lib/web-types';
 import type { VocabEntry, WritingEntry } from '../../lib/types';
 
 /**
  * 웹 API Lambda — CloudFront `/api/*` 뒤의 Function URL.
  * - 인증: 비밀번호 1개(Secrets `web-password`) → 서명된 세션 쿠키. `/api/login` 말고는 전부 세션이 있어야 한다.
+ *   앱(iOS)은 `client: "app"`으로 로그인해 같은 토큰을 본문으로 받고 `Authorization: Bearer`(또는 `x-hariesse-token`)로 보낸다.
  * - 읽기는 DynamoDB 미러(학습 테이블)에서, 쓰기는 Notion(원본)에 먼저 쓰고 미러를 같이 고친다.
  * - EventBridge(30분마다) 또는 `{"type":"sync"}`로 호출되면 Notion → 미러 동기화만 한다.
  * - 변경 요청(POST)은 `x-hariesse` 헤더가 있어야 한다 — 다른 사이트의 폼 전송으로는 붙일 수 없는 헤더(CSRF 방지).
@@ -104,6 +107,9 @@ const json = (statusCode: number, body: unknown, cookies?: string[]): UrlRespons
 const ADD_MAX_LINES = 5;
 const FIELD_MAX = 1900;
 const HISTORY_DAYS = 126;
+/** AI 검수 답 길이·하루 횟수 상한 — 호출마다 Bedrock 1회 */
+const REVIEW_MAX_CHARS = 600;
+const REVIEW_DAILY_CAP = 150;
 
 export const handler = async (event: UrlEvent = {}): Promise<UrlResponse | SyncResult> => {
   const cfg = await getConfig();
@@ -123,11 +129,17 @@ export const handler = async (event: UrlEvent = {}): Promise<UrlResponse | SyncR
     if (path === '/api/logout' && method === 'POST') return json(200, { ok: true }, [sessionCookie('', 0)]);
 
     const cookies = parseCookies([...(event.cookies ?? []), event.headers?.cookie ?? ''].join('; '));
-    if (!verifySession(sessionKey(password), cookies[SESSION_COOKIE], Date.now())) throw new HttpError(401, '로그인이 필요해요');
+    // 앱은 헤더 토큰, 웹은 쿠키 — 같은 서명 토큰이다
+    const appToken = bearerToken(event.headers);
+    if (!verifySession(sessionKey(password), appToken ?? cookies[SESSION_COOKIE], Date.now())) throw new HttpError(401, '로그인이 필요해요');
     if (method === 'POST' && !event.headers?.['x-hariesse']) throw new HttpError(403, '잘못된 요청이에요');
 
     const route = `${method} ${path}`;
     switch (route) {
+      case 'POST /api/session/refresh':
+        return issueSession(password, Date.now(), appToken !== undefined);
+      case 'POST /api/review':
+        return json(200, await review(cfg, table, body));
       case 'GET /api/today':
         return json(200, await today(cfg, table));
       case 'GET /api/library':
@@ -195,7 +207,14 @@ async function login(table: string, password: string, body: Body): Promise<UrlRe
   const ok = checkPassword(body.password, password);
   if (!ok || (state?.fails ?? 0) > 0) await putMeta(table, 'login', nextLoginState(state, ok, now));
   if (!ok) throw new HttpError(401, '비밀번호가 달라요');
-  return json(200, { ok: true }, [sessionCookie(signSession(sessionKey(password), now), Math.floor(SESSION_TTL_MS / 1000))]);
+  return issueSession(password, now, body.client === 'app');
+}
+
+/** 새 세션 토큰. 앱에는 본문으로(쿠키 없음 — 키체인에 둔다), 웹에는 HttpOnly 쿠키로만 준다(스크립트가 못 읽게). */
+function issueSession(password: string, now: number, forApp: boolean): UrlResponse {
+  const token = signSession(sessionKey(password), now);
+  if (forApp) return json(200, { ok: true, token, expiresAt: sessionExpiry(token) });
+  return json(200, { ok: true }, [sessionCookie(token, Math.floor(SESSION_TTL_MS / 1000))]);
 }
 
 // ---------------------------------------------------------------- 동기화
@@ -412,6 +431,41 @@ async function updateWriting(cfg: AppConfig, table: string, body: Body) {
   const merged: WritingEntry = { ...entry, ...fields };
   await putMirrorEntry(table, 'WRITING', merged);
   return { entry: merged, today: await today(cfg, table) };
+}
+
+// ---------------------------------------------------------------- AI 검수 (영작 · 말하기 · 새 문장 쓰기)
+
+function optionalText(v: unknown, max: number): string | undefined {
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : undefined;
+}
+
+/**
+ * 사용자가 직접 만든 영어 문장을 Bedrock이 판정한다. 저장은 하지 않는다 — 판정만.
+ * `pageId`(Writing 문장)를 주면 그 문장의 한국어·영어를 의도/참고로 쓴다. `spoken`이면 음성 인식 결과로 본다.
+ */
+async function review(cfg: AppConfig, table: string, body: Body): Promise<ReviewPayload> {
+  const answer = optionalText(body.answer, REVIEW_MAX_CHARS + 1);
+  if (!answer || !/[A-Za-z]/.test(answer)) throw new HttpError(400, '영어로 쓴 답이 필요해요');
+  if (answer.length > REVIEW_MAX_CHARS) throw new HttpError(400, `답은 ${REVIEW_MAX_CHARS}자까지예요`);
+
+  let korean = optionalText(body.korean, REVIEW_MAX_CHARS);
+  let reference: string | undefined;
+  if (body.pageId !== undefined) {
+    const entry = await getMirrorEntry<WritingEntry>(table, 'WRITING', pageIdOf(body));
+    if (!entry) throw new HttpError(404, '없는 문장이에요');
+    korean = korean ?? entry.korean;
+    reference = entry.text;
+  }
+
+  const date = kstDate();
+  const used = (await getDay(table, date)).aiReviews ?? 0;
+  if (used >= REVIEW_DAILY_CAP) throw new HttpError(429, '오늘 AI 검수 횟수를 다 썼어요. 내일 다시 해 주세요.');
+
+  const result = await reviewSentence(cfg.bedrockModelId, cfg.bedrockRegion, { answer, korean, reference, spoken: body.spoken === true });
+  // 검수하는 동안 다른 요청이 하루 기록을 바꿨을 수 있어 다시 읽고 센다
+  const day = await getDay(table, date);
+  await putDay(table, { ...day, aiReviews: (day.aiReviews ?? 0) + 1 });
+  return { review: result, remaining: Math.max(0, REVIEW_DAILY_CAP - (day.aiReviews ?? 0) - 1) };
 }
 
 // ---------------------------------------------------------------- 등록

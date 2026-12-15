@@ -162,6 +162,10 @@ EventBridge(매일) → SFN: Collect(소스타입별 fetch+dedup+본문 S3) → 
   단, 일별 미션 기록(`DAY`)·설정·로그인 상태(`META`)는 학습 테이블에만 있다 — 테이블은 RETAIN, 지우면 연속 기록이 사라진다.
 - **웹 인증**: `/api/login` 말고는 전부 세션 쿠키 검증을 거친다(핸들러 맨 앞). 새 경로를 추가할 때 그 검증 뒤(`switch`)에 넣을 것. POST는 `x-hariesse` 헤더 필수(CSRF).
   Function URL은 공개(`authType NONE`)라 **핸들러의 검증이 유일한 방어선**이다. 비밀번호는 로그에 찍지 말 것. 5회 틀리면 15분 잠금(`web-auth.ts`) — 풀지 말 것.
+- **앱(iOS) 토큰**: `/api/login`에 `client: "app"`을 주면 쿠키 대신 같은 서명 토큰을 본문으로 준다. 앱은 키체인에 두고 `Authorization: Bearer`(또는 `x-hariesse-token`)로 보낸다.
+  웹 로그인 응답 본문에는 토큰을 넣지 말 것(HttpOnly 쿠키로만 — 스크립트가 읽으면 안 된다). `/api/session/refresh`가 새 토큰을 준다. 토큰으로 불러도 POST의 `x-hariesse` 헤더는 필수.
+- **AI 검수(`POST /api/review`)**: 사용자가 직접 만든 영어 문장(글·말)을 Bedrock이 판정만 한다 — 저장하지 않는다. 하루 `REVIEW_DAILY_CAP`(150)회, 답 600자까지. 상한을 없애지 말 것(호출마다 Bedrock 1회).
+  프롬프트는 "최소한으로 고친다·틀리지 않은 곳을 멋지게 바꾸지 않는다·참고 문장과 달라도 맞으면 correct" — 사용자의 목적이 스스로 문장을 만드는 것이라서다.
 - **웹 복습은 간격 반복을 깨지 않게**: 복습할 차례가 아닌 표현의 "알아요"는 박스를 올리지 않는다(`reviewVocab`). Writing 미션은 웹에서 써 본 문장만 센다.
 - **프론트 빌드는 synth 안에서**: `web-stack.ts`의 `buildWebAssets()`가 `web/dist`를 만든다. `.gitignore`가 `*.js`를 막으므로 프론트 소스는 `.ts`로만 쓴다.
 - **SSM GetParameters는 1회 10개까지**: `getConfig()`가 10개씩 나눠 조회한다. SSM 이름을 늘려도 그대로 둘 것.
