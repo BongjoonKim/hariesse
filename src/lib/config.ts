@@ -31,10 +31,8 @@ export interface AppConfig {
   digestMinScore: number;
   /** TOEFL 단어장 Notion DB. 비어 있으면 단어장 기능 꺼짐. */
   vocabNotionDatabaseId: string;
-  vocabReviewSize: number;
   /** TOEFL Writing Notion DB. 비어 있으면 Writing 연습 꺼짐. */
   writingNotionDatabaseId: string;
-  writingQuizSize: number;
   /** Writing 교정(enrichWriting)·영작 검수(reviewSentence) 모델 */
   writingModelId: string;
 }
@@ -72,9 +70,7 @@ export async function getConfig(): Promise<AppConfig> {
     SSM.DIGEST_MIN_SIZE,
     SSM.DIGEST_MIN_SCORE,
     SSM.VOCAB_NOTION_DATABASE_ID,
-    SSM.VOCAB_REVIEW_SIZE,
     SSM.WRITING_NOTION_DATABASE_ID,
-    SSM.WRITING_QUIZ_SIZE,
     SSM.WRITING_MODEL_ID,
   ];
 
@@ -104,9 +100,7 @@ export async function getConfig(): Promise<AppConfig> {
     digestMinSize: num(p[SSM.DIGEST_MIN_SIZE], DEFAULTS.DIGEST_MIN_SIZE),
     digestMinScore: num(p[SSM.DIGEST_MIN_SCORE], DEFAULTS.DIGEST_MIN_SCORE),
     vocabNotionDatabaseId: p[SSM.VOCAB_NOTION_DATABASE_ID] ?? '',
-    vocabReviewSize: num(p[SSM.VOCAB_REVIEW_SIZE], DEFAULTS.VOCAB_REVIEW_SIZE),
     writingNotionDatabaseId: p[SSM.WRITING_NOTION_DATABASE_ID] ?? '',
-    writingQuizSize: num(p[SSM.WRITING_QUIZ_SIZE], DEFAULTS.WRITING_QUIZ_SIZE),
     writingModelId: p[SSM.WRITING_MODEL_ID] ?? DEFAULTS.WRITING_MODEL_ID,
   };
   return cachedConfig;

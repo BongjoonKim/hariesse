@@ -9,23 +9,19 @@ import {
 } from '../../lib/dynamo';
 import { decodeCallback, feedbackEffects } from '../../domain/feedback';
 import { decodeLessonCallback, applyLessonFeedback, initialProgress } from '../../domain/learning';
-import { decodeVocabCallback, pageIdFromReplyMarkup, applyReview, kstDate } from '../../domain/vocab';
+import { decodeVocabCallback, applyReview, kstDate } from '../../domain/vocab';
 import { answerCallbackQuery, clearInlineKeyboard, sendReply } from '../../lib/telegram';
 import { upsertArticle } from '../../lib/notion';
 import { getEntry, updateEntry, trashEntry } from '../../lib/study-store';
 import { ENV } from '../../lib/constants';
-import { LambdaClient, InvokeCommand } from '@aws-sdk/client-lambda';
 import type { VocabEntry } from '../../lib/types';
-import type { VocabEvent } from '../vocab';
-import type { WritingEvent } from '../writing';
 
 /**
  * Telegram webhook 수신 (Lambda Function URL).
  * - X-Telegram-Bot-Api-Secret-Token 헤더로 인증 (setWebhook의 secret_token과 일치해야 함).
  * - callback_query: 다이제스트(v1|) / 학습 레슨(l1|) / TOEFL 단어장(t1|) 버튼.
- * - message: 내 채팅(SSM telegram-chat-id)에서 온 것만 → TOEFL 단어장에 기록. Bedrock이 오래 걸리니
- *   Vocab Lambda를 비동기 호출하고 바로 200 (Telegram은 응답이 늦으면 같은 update를 재전송한다).
- *   단어장 카드에 답장한 메시지면 그 카드의 page id를 같이 넘긴다 (뜻 수정 요청).
+ *   t1|은 예전에 보낸 복습·저장 카드의 버튼이다 — 새로 보내지는 않지만 남은 메시지의 버튼은 그대로 동작한다.
+ * - message: 단어장 등록·/review·/writing은 2026-12-15에 없앴다(앱에서 한다). 내 채팅에서 온 메시지엔 앱을 쓰라고만 답한다.
  * - 응답은 항상 200 (아니면 Telegram이 재시도 폭주).
  * - idempotency: 액션당 1회만 반영 (`${action}FeedbackAt` 마커, dynamo 조건부 update).
  */
@@ -49,13 +45,7 @@ interface TelegramUpdate {
     message?: TelegramMessageRef;
   };
   message?: TelegramMessageRef & {
-    text?: string;
     from?: { is_bot?: boolean };
-    /** 답장이면 원본 메시지. 봇의 단어장 카드면 inline 키보드에 page id가 들어 있다. */
-    reply_to_message?: TelegramMessageRef & {
-      from?: { is_bot?: boolean };
-      reply_markup?: { inline_keyboard?: { callback_data?: string }[][] };
-    };
   };
 }
 
@@ -100,7 +90,7 @@ export const handler = async (event: FunctionUrlEvent): Promise<HttpResponse> =>
     }
   };
 
-  // TOEFL 단어장 버튼 (t1|...) — Notion 페이지를 직접 갱신
+  // TOEFL 단어장 버튼 (t1|...) — 예전 메시지의 버튼. 학습 테이블을 직접 갱신
   const vocabCb = decodeVocabCallback(cb.data);
   if (vocabCb) {
     await answer(await handleVocabButton(vocabCb.action, vocabCb.pageId, botToken, cb.message));
@@ -183,93 +173,24 @@ export const handler = async (event: FunctionUrlEvent): Promise<HttpResponse> =>
   return OK;
 };
 
-// ---------------------------------------------------------------- TOEFL 단어장
+// ---------------------------------------------------------------- 메시지 · TOEFL 단어장 버튼
 
-const VOCAB_HELP = [
-  '📒 <b>TOEFL 단어장</b>',
-  '영어 단어·표현·문장을 그냥 보내면 뜻(문장은 번역)을 채워서 Notion에 저장해요.',
-  '한 줄에 하나씩, 여러 줄이면 여러 개를 한 번에 저장해요.',
-  '',
-  '<code>ubiquitous</code>',
-  '<code>The findings corroborate the hypothesis.</code>',
-  '<code>mitigate :: 완화하다 #reading</code>  ← 내가 아는 뜻(::)·태그(#)는 선택',
-  '',
-  '뜻이 틀렸으면 그 카드에 <b>답장</b>으로, 또는 바로 한국어로 "~라는 뜻이야"라고 보내면 고쳐요 (답장이 없으면 마지막에 저장한 표현).',
-  '"아까 문장에 추가로 which offers …"처럼 보내면 새 카드 대신 그 문장 뒤에 이어 붙여요.',
-  '',
-  '매일 21:00에 복습 퀴즈가 와요. 지금 복습하려면 /review',
-  '',
-  '✍️ <b>TOEFL Writing</b> — Notion "TOEFL Writing"에 영어 문장을 적어 두면 매일 12:00에 5문장씩 한국어 문제가 와요 (정답은 스포일러). 지금 받으려면 /writing',
-].join('\n');
-
-let lambdaClient: LambdaClient | undefined;
-
-function invokeVocab(payload: VocabEvent): Promise<void> {
-  return invokeAsync(ENV.VOCAB_FUNCTION_NAME, payload);
-}
-
-function invokeWriting(payload: WritingEvent): Promise<void> {
-  return invokeAsync(ENV.WRITING_FUNCTION_NAME, payload);
-}
-
-async function invokeAsync(envKey: string, payload: unknown): Promise<void> {
-  const functionName = process.env[envKey];
-  if (!functionName) throw new Error(`Missing env var: ${envKey}`);
-  lambdaClient ??= new LambdaClient({});
-  await lambdaClient.send(
-    new InvokeCommand({
-      FunctionName: functionName,
-      InvocationType: 'Event', // 비동기 — webhook은 바로 200
-      Payload: Buffer.from(JSON.stringify(payload)),
-    })
-  );
-}
+/** 단어장·Writing은 앱(웹)에서 등록·복습한다 — Telegram 등록은 2026-12-15에 없앴다. */
+export const TELEGRAM_VOCAB_MOVED =
+  '📒 단어장·Writing은 이제 앱(또는 웹)에서 등록하고 복습해요. Telegram으로 보낸 메시지는 저장되지 않아요.';
 
 async function handleMessage(msg: NonNullable<TelegramUpdate['message']>): Promise<void> {
-  // 단어장을 끈 배포(-c vocab=false, 예: 디자인 stage)는 메시지를 받을 일이 없다
-  if (!process.env[ENV.VOCAB_FUNCTION_NAME]) {
-    console.warn('message 무시: 단어장 꺼짐');
-    return;
-  }
   const cfg = await getConfig();
   // 봇은 누구나 말을 걸 수 있다 — 내 채팅이 아니면 조용히 무시
   if (!cfg.telegramChatId || String(msg.chat.id) !== cfg.telegramChatId || msg.from?.is_bot) {
     console.warn(`message 무시: chat ${msg.chat.id}`);
     return;
   }
-  const botToken = await getTelegramBotToken();
-  const reply = async (text: string) => {
-    try {
-      await sendReply(botToken, cfg.telegramChatId, text, msg.message_id);
-    } catch (err) {
-      console.warn(`답장 실패: ${(err as Error).message}`);
-    }
-  };
-
-  const text = msg.text?.trim();
-  if (!text) {
-    await reply('텍스트만 저장할 수 있어요.');
-    return;
-  }
-
   try {
-    if (text.startsWith('/')) {
-      const command = text.split(/[\s@]/)[0].toLowerCase();
-      if (command === '/review') {
-        await invokeVocab({ type: 'review', force: true });
-      } else if (command === '/writing') {
-        if (process.env[ENV.WRITING_FUNCTION_NAME]) await invokeWriting({ force: true });
-        else await reply('✍️ Writing 연습이 꺼져 있어요.');
-      } else {
-        await reply(VOCAB_HELP);
-      }
-      return;
-    }
-    const replyToPageId = msg.reply_to_message?.from?.is_bot ? pageIdFromReplyMarkup(msg.reply_to_message.reply_markup) : undefined;
-    await invokeVocab({ type: 'capture', text, messageId: msg.message_id, ...(replyToPageId ? { replyToPageId } : {}) });
+    const botToken = await getTelegramBotToken();
+    await sendReply(botToken, cfg.telegramChatId, TELEGRAM_VOCAB_MOVED, msg.message_id);
   } catch (err) {
-    console.error(`vocab 호출 실패: ${(err as Error).message}`);
-    await reply('⚠️ 단어장 처리를 시작하지 못했어요. 잠시 후 다시 보내 주세요.');
+    console.warn(`답장 실패: ${(err as Error).message}`);
   }
 }
 

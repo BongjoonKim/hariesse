@@ -21,7 +21,7 @@ export interface PipelineStackProps extends cdk.StackProps {
   stage?: string;
   /** 학습 트랙(LearnFn + 20:00 KST 스케줄) 배포 여부. 기본 true. */
   learning?: boolean;
-  /** TOEFL 단어장(VocabFn + 21:00 KST 복습) + Writing 연습(WritingFn + 12:00 KST 출제) 배포 여부. 기본 true. */
+  /** TOEFL 단어장·Writing 빈 칸 채우기(VocabFn·WritingFn, 매일 1번, Telegram 발송 없음) 배포 여부. 기본 true. */
   vocab?: boolean;
   /** 단어장·Writing 원본 테이블(WebStack). 없으면(-c web=false) VocabFn·WritingFn은 '저장소 없음'으로 아무것도 안 한다. */
   studyTable?: dynamodb.ITable;
@@ -34,10 +34,6 @@ export class PipelineStack extends cdk.Stack {
   readonly functions: lambda.IFunction[];
   readonly stateMachine: sfn.StateMachine;
   readonly learnFn?: lambda.IFunction;
-  /** TOEFL 단어장 Lambda — ApiStack의 Feedback Lambda가 비동기 호출한다. vocab=false면 없음. */
-  readonly vocabFn?: lambda.IFunction;
-  /** TOEFL Writing Lambda — Feedback Lambda가 /writing 때 비동기 호출한다. vocab=false면 없음. */
-  readonly writingFn?: lambda.IFunction;
 
   constructor(scope: Construct, id: string, props: PipelineStackProps) {
     super(scope, id, props);
@@ -83,19 +79,15 @@ export class PipelineStack extends cdk.Stack {
     const deliverFn = makeFn('DeliverFn', 'deliver', 5, 512);
     // 학습 레슨 — Bedrock 1회 + Telegram/Notion. 다이제스트 파이프라인과 독립. (-c learning=false 로 끌 수 있음)
     const learnFn = learning ? makeFn('LearnFn', 'learn', 3, 512) : undefined;
-    // TOEFL 단어장 — 기록(capture, Feedback이 비동기 호출) + 매일 복습. 원본 저장소는 학습 테이블(WebStack). (-c vocab=false 로 끌 수 있음)
-    // 복습 실행은 뜻 채우기(Bedrock) 최대 VOCAB_ENRICH_CAP건이 먼저 돌아서 넉넉히.
+    // TOEFL 단어장·Writing 빈 칸 채우기 — 앱·웹에서 등록할 때 Bedrock이 실패한 행을 하루 1번 다시 채운다. Telegram 발송 없음.
+    // 등록·복습·출제는 iOS 앱(웹)이 한다 — Telegram 등록·21:00 복습·12:00 출제는 2026-12-15에 없앴다. (-c vocab=false 로 끌 수 있음)
+    // 실행 1회에 Bedrock 최대 VOCAB_ENRICH_CAP / WRITING_ENRICH_CAP건이라 넉넉히.
     const vocabFn = vocab ? makeFn('VocabFn', 'vocab', 5, 512) : undefined;
-    // 비동기 재시도 끔 — capture가 재실행되면 같은 표현이 '또 헷갈림'으로 집계된다.
-    vocabFn?.configureAsyncInvoke({ retryAttempts: 0 });
-    // TOEFL Writing — 매일 낮 문장 5개 출제. 원본은 학습 테이블. 실행 1회에 한국어·교정 채우기(Bedrock) 최대 WRITING_ENRICH_CAP건이 먼저 돌아서 넉넉히.
     const writingFn = vocab ? makeFn('WritingFn', 'writing', 10, 512) : undefined;
-    // 재시도되면 같은 문제가 두 번 온다.
-    writingFn?.configureAsyncInvoke({ retryAttempts: 0 });
-    const optional = [learnFn, vocabFn, writingFn].filter((fn): fn is NodejsFunction => fn !== undefined);
-    const bedrockFns = [curateFn, ...optional];
-    const secretFns = [deliverFn, ...optional];
-    const allFns = [collectFn, curateFn, deliverFn, ...optional];
+    const studyFns = [vocabFn, writingFn].filter((fn): fn is NodejsFunction => fn !== undefined);
+    const bedrockFns = [curateFn, ...(learnFn ? [learnFn] : []), ...studyFns];
+    const secretFns = [deliverFn, ...(learnFn ? [learnFn] : [])];
+    const allFns = [collectFn, curateFn, deliverFn, ...(learnFn ? [learnFn] : []), ...studyFns];
 
     // ---- IAM (최소권한) ----
     // SSM 파라미터 읽기
@@ -123,14 +115,8 @@ export class PipelineStack extends cdk.Stack {
       articlesTable.grantReadData(learnFn); // 관련 글 찾기
     }
 
-    if (vocabFn) {
-      profileTable.grantReadWriteData(vocabFn); // 정기 복습 발송일 = pk 'VOCAB'
-    }
-    if (writingFn) {
-      profileTable.grantReadWriteData(writingFn); // 정기 출제일 = pk 'WRITING'
-    }
-    for (const fn of [vocabFn, writingFn]) {
-      if (!fn || !props.studyTable) continue;
+    for (const fn of studyFns) {
+      if (!props.studyTable) continue;
       fn.addEnvironment(ENV.STUDY_TABLE, props.studyTable.tableName);
       props.studyTable.grantReadWriteData(fn);
     }
@@ -145,7 +131,7 @@ export class PipelineStack extends cdk.Stack {
     });
     bedrockFns.forEach((fn) => fn.addToRolePolicy(bedrockStmt));
 
-    // Secrets (deliver, learn, vocab) — Telegram + Notion 토큰
+    // Secrets (deliver, learn) — Telegram + Notion 토큰
     const secretsStmt = new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue'],
       resources: [
@@ -192,34 +178,34 @@ export class PipelineStack extends cdk.Stack {
       new cdk.CfnOutput(this, 'LearnFunctionName', { value: learnFn.functionName });
     }
 
-    // ---- TOEFL 단어장 복습: 매일 21:00 KST (= 12:00 UTC) — 20:00 레슨 다음 ----
+    // ---- TOEFL 단어장·Writing 빈 칸 채우기: 매일 04:00 KST (= 19:00 UTC) — 조용한 시간에, Telegram 발송 없음 ----
+    // (예전 'DailyVocabReviewSchedule' 21:00 복습 · 'DailyWritingQuizSchedule' 12:00 출제를 대신한다)
     if (vocabFn) {
-      new events.Rule(this, 'DailyVocabReviewSchedule', {
-        schedule: events.Schedule.cron({ minute: '0', hour: '12' }),
-        targets: [
-          new targets.LambdaFunction(vocabFn, {
-            event: events.RuleTargetInput.fromObject({ type: 'review' }),
-            retryAttempts: 0,
-          }),
-        ],
+      new events.Rule(this, 'DailyVocabEnrichSchedule', {
+        schedule: events.Schedule.cron({ minute: '0', hour: '19' }),
+        targets: [new targets.LambdaFunction(vocabFn)],
       });
       new cdk.CfnOutput(this, 'VocabFunctionName', { value: vocabFn.functionName });
     }
-
-    // ---- TOEFL Writing 출제: 매일 12:00 KST (= 03:00 UTC) — 낮에 혼자 써 보는 연습 ----
     if (writingFn) {
-      new events.Rule(this, 'DailyWritingQuizSchedule', {
-        schedule: events.Schedule.cron({ minute: '0', hour: '3' }),
-        targets: [new targets.LambdaFunction(writingFn, { retryAttempts: 0 })],
+      new events.Rule(this, 'DailyWritingEnrichSchedule', {
+        schedule: events.Schedule.cron({ minute: '10', hour: '19' }),
+        targets: [new targets.LambdaFunction(writingFn)],
       });
       new cdk.CfnOutput(this, 'WritingFunctionName', { value: writingFn.functionName });
+    }
+
+    // ⚠️ 임시(2026-12-15): ApiStack이 예전에 VocabFn·WritingFn 이름·ARN을 import했다(Telegram 메시지 → 비동기 호출).
+    // import를 없앤 첫 배포에서 export까지 지우면 "Export ... in use" 로 Pipeline 업데이트가 실패하므로 한 번 더 남겨 둔다.
+    // 이 변경이 Prod에 배포된 뒤 다음 PR에서 아래 블록을 지울 것 (HANDOFF.md 참고).
+    for (const fn of studyFns) {
+      this.exportValue(fn.functionName);
+      this.exportValue(fn.functionArn);
     }
 
     this.functions = allFns;
     this.stateMachine = stateMachine;
     this.learnFn = learnFn;
-    this.vocabFn = vocabFn;
-    this.writingFn = writingFn;
 
     new cdk.CfnOutput(this, 'CollectFunctionName', { value: collectFn.functionName });
     new cdk.CfnOutput(this, 'CurateFunctionName', { value: curateFn.functionName });
