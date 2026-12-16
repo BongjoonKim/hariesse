@@ -1,16 +1,22 @@
 import { enterSubmits, h, md, weekday, type Child } from './dom';
-import { act, go, rerender, state, toast, upsertVocab, upsertWriting } from './app';
+import { act, go, rerender, state, toast, upsertListening, upsertVocab, upsertWriting } from './app';
+import { extractFromImage, imageFrom } from './capture';
+import { canSpeak, speak, speakingId, stopSpeaking } from './speak';
 import { startDailyWriting, startDueReview } from './session';
 import { langPreparing, startLang } from './lang';
-import type { AddOutcome, Mission, TodayPayload } from '../../src/lib/web-types';
+import type { AddOutcome, AddTarget, Mission, TodayPayload } from '../../src/lib/web-types';
 
 /** 오늘 화면 — 미션 목록, 진행률, 연속 기록. */
 
 const ui = {
   addOpen: false,
-  addTarget: 'vocab' as 'vocab' | 'writing',
+  addTarget: 'vocab' as AddTarget,
   addText: '',
   adding: false,
+  /** 여러 번에 나눠 보낼 때 "3/12" */
+  addProgress: '',
+  /** 캡처를 읽는 중 */
+  extracting: false,
   outcomes: [] as AddOutcome[],
   bookMemo: undefined as string | undefined,
 };
@@ -132,8 +138,21 @@ function bookForm(t: TodayPayload): HTMLElement {
   );
 }
 
-/** 새 표현·문장 등록 폼 — 오늘 화면과 단어장·문장 탭이 같이 쓴다. */
-export function addForm(fixedTarget?: 'vocab' | 'writing'): HTMLElement {
+const TARGET_LABEL: Record<AddTarget, string> = { vocab: '단어·표현', writing: 'Writing 문장', listening: '듣기' };
+/** 서버가 한 번에 받는 줄 수 — 단어·Writing은 줄마다 AI를 불러 5줄씩, 듣기는 글만 저장해 한 번에 */
+const CHUNK: Record<AddTarget, number> = { vocab: 5, writing: 5, listening: 30 };
+/** 한 번에 등록할 수 있는 줄 수 (캡처 1장에서 가져오는 최대와 같다) */
+const ADD_MAX_TOTAL = 30;
+const PLACEHOLDER: Record<AddTarget, string> = {
+  vocab: '한 줄에 하나씩 (Shift+Enter로 줄바꿈)\n예: ubiquitous\n예: take into account :: 고려하다',
+  writing: '교재 연습하며 쓴 영어 문장을 한 줄에 하나씩\n(Shift+Enter로 줄바꿈 · 📷 캡처에서 가져와도 돼요)',
+  listening: '듣고 싶은 영어 문장을 한 줄에 하나씩\n(Shift+Enter로 줄바꿈 · 📷 캡처에서 가져와도 돼요)',
+};
+
+const addLines = () => ui.addText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+
+/** 새 표현·문장 등록 폼 — 오늘 화면과 단어장·문장·듣기 탭이 같이 쓴다. */
+export function addForm(fixedTarget?: AddTarget): HTMLElement {
   const target = fixedTarget ?? ui.addTarget;
   if (!ui.addOpen && !fixedTarget) {
     return h(
@@ -149,26 +168,73 @@ export function addForm(fixedTarget?: 'vocab' | 'writing'): HTMLElement {
       '＋ 등록하기'
     );
   }
+  const busy = ui.adding || ui.extracting;
   const submit = async () => {
-    if (ui.adding || !ui.addText.trim()) return;
+    const lines = addLines();
+    if (busy || lines.length === 0) return;
+    if (lines.length > ADD_MAX_TOTAL) return toast(`한 번에 ${ADD_MAX_TOTAL}줄까지 등록할 수 있어요`);
     ui.adding = true;
-    rerender();
-    const res = await act<{ outcomes: AddOutcome[]; today: TodayPayload }>('/add', { text: ui.addText, target });
-    ui.adding = false;
-    if (res) {
-      ui.outcomes = res.outcomes;
+    ui.outcomes = [];
+    // 서버 상한에 맞춰 나눠 보낸다 (캡처에서 가져오면 5줄을 넘기 쉽다). 중간에 실패하면 못 보낸 줄은 입력창에 남는다.
+    const left = [...lines];
+    while (left.length > 0) {
+      ui.addProgress = lines.length > CHUNK[target] ? `${lines.length - left.length}/${lines.length}` : '';
+      rerender();
+      const res = await act<{ outcomes: AddOutcome[]; today: TodayPayload }>('/add', { text: left.slice(0, CHUNK[target]).join('\n'), target });
+      if (!res) break;
+      left.splice(0, CHUNK[target]);
+      ui.outcomes.push(...res.outcomes);
       for (const o of res.outcomes) {
         if (o.vocab) upsertVocab(o.vocab);
         if (o.writing) upsertWriting(o.writing);
+        if (o.listening) upsertListening(o.listening);
       }
-      // 실패한 줄만 남겨 다시 고칠 수 있게
-      ui.addText = res.outcomes.filter((o) => !o.ok).map((o) => o.input).join('\n');
-      if (res.outcomes.every((o) => o.ok)) toast('저장했어요');
     }
+    ui.adding = false;
+    ui.addProgress = '';
+    // 실패한 줄(과 못 보낸 줄)만 남겨 다시 고칠 수 있게
+    ui.addText = [...ui.outcomes.filter((o) => !o.ok).map((o) => o.input), ...left].join('\n');
+    if (left.length === 0 && ui.outcomes.every((o) => o.ok)) toast('저장했어요');
     rerender();
     // 다시 그리면 포커스가 사라진다 — 이어서 바로 다음 표현을 적을 수 있게
     document.getElementById('add-text')?.focus();
   };
+  /** 캡처에서 영어를 뽑아 입력창에 넣는다 — 저장은 하지 않는다(확인하고 등록을 눌러야 저장) */
+  const capture = async (file: Blob) => {
+    if (busy) return;
+    ui.extracting = true;
+    rerender();
+    try {
+      const res = await extractFromImage(file, target);
+      if (res.lines.length === 0) toast('캡처에서 영어를 찾지 못했어요');
+      else {
+        ui.addText = [...addLines(), ...res.lines].join('\n');
+        toast(`${res.lines.length}줄을 가져왔어요 — 확인하고 등록을 눌러 주세요`);
+      }
+    } catch (err) {
+      toast((err as Error).message);
+    }
+    ui.extracting = false;
+    rerender();
+  };
+  const fileInput = h('input', {
+    type: 'file',
+    accept: 'image/*',
+    hidden: true,
+    onchange: (e: Event) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (file) void capture(file);
+    },
+  }) as HTMLInputElement;
+  const hint = ui.extracting
+    ? '캡처를 읽는 중… (몇 초)'
+    : ui.adding
+      ? target === 'listening'
+        ? '저장 중…'
+        : `뜻을 채우는 중… ${ui.addProgress || '(줄마다 몇 초)'}`
+      : target === 'listening'
+        ? '글만 저장하고, 들을 때 기기가 읽어 줘요'
+        : '뜻·예문은 자동으로 채워져요';
   return h(
     'div',
     { class: 'stack' },
@@ -176,48 +242,77 @@ export function addForm(fixedTarget?: 'vocab' | 'writing'): HTMLElement {
       h(
         'div',
         { class: 'seg', role: 'tablist' },
-        (['vocab', 'writing'] as const).map((k) =>
+        (['vocab', 'writing', 'listening'] as const).map((k) =>
           h(
             'button',
             {
               class: target === k ? 'on' : '',
               onclick: () => {
                 ui.addTarget = k;
+                ui.outcomes = [];
                 rerender();
               },
             },
-            k === 'vocab' ? '단어·표현' : 'Writing 문장'
+            TARGET_LABEL[k]
           )
         )
       ),
     h('textarea', {
       id: 'add-text',
       lang: 'en',
-      rows: 3, // 안내문이 3줄이다 — 2줄이면 잘려서 스크롤이 생긴다
+      // 안내문이 3줄이다 — 2줄이면 잘려서 스크롤이 생긴다. 캡처에서 여러 줄을 가져오면 다 보이게 늘린다
+      rows: Math.min(12, Math.max(3, addLines().length + 1)),
       spellcheck: false,
-      placeholder: target === 'vocab' ? '한 줄에 하나씩 (최대 5줄 · Shift+Enter로 줄바꿈)\n예: ubiquitous\n예: take into account :: 고려하다' : '교재 연습하며 쓴 영어 문장을 한 줄에 하나씩 (최대 5줄 · Shift+Enter로 줄바꿈)',
+      placeholder: PLACEHOLDER[target],
       value: ui.addText,
       enterkeyhint: 'send',
       oninput: (e: Event) => (ui.addText = (e.target as HTMLTextAreaElement).value),
       // Enter = 등록, 여러 줄은 Shift+Enter
       onkeydown: enterSubmits(() => void submit()),
+      // 캡처를 복사해 붙여넣어도 된다 (글 붙여넣기는 그대로)
+      onpaste: (e: ClipboardEvent) => {
+        const file = imageFrom(e.clipboardData);
+        if (!file) return;
+        e.preventDefault();
+        void capture(file);
+      },
     }),
-    h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, ui.adding ? '뜻을 채우는 중… (줄마다 몇 초)' : '뜻·예문은 자동으로 채워져요'), h('button', { class: 'btn sm', disabled: ui.adding, onclick: () => void submit() }, ui.adding ? '저장 중…' : '등록')),
-    ui.outcomes.length > 0 && h('div', { class: 'outcomes' }, ui.outcomes.map(outcomeRow))
+    fileInput,
+    h(
+      'div',
+      { class: 'row' },
+      h('span', { class: 'grow small muted' }, hint),
+      h('button', { class: 'btn ghost sm', disabled: busy, title: '캡처(스크린샷)에서 영어 가져오기', onclick: () => fileInput.click() }, ui.extracting ? '읽는 중…' : '📷 캡처'),
+      h('button', { class: 'btn sm', disabled: busy, onclick: () => void submit() }, ui.adding ? '저장 중…' : '등록')
+    ),
+    ui.outcomes.length > 0 && h('div', { class: 'outcomes' }, ui.outcomes.map(outcomeRow)),
+    !fixedTarget && ui.outcomes.some((o) => o.listening) && h('button', { class: 'link', style: 'justify-self:start', onclick: () => go('#/listen') }, '🎧 듣기 목록에서 이어 듣기')
   );
 }
 
 function outcomeRow(o: AddOutcome): HTMLElement {
   if (!o.ok) return h('div', { class: 'err' }, `⚠️ ${o.input} — ${o.error}`);
-  const text = o.vocab?.text ?? o.writing?.text ?? o.input;
+  const text = o.vocab?.text ?? o.writing?.text ?? o.listening?.text ?? o.input;
   const gloss = o.vocab?.meaning ?? o.writing?.korean;
+  const heard = o.listening;
   return h(
     'div',
     { class: 'ok' },
     h('b', null, o.repeated ? '↺ ' : '✓ '),
+    heard && canSpeak() && playButton(heard.pageId, heard.text),
     h('span', { lang: 'en' }, text),
     gloss ? ` — ${gloss}` : '',
     o.repeated && h('span', { class: 'muted' }, ' (이미 있어요)'),
     o.note && h('div', { class: 'small muted' }, o.note)
+  );
+}
+
+/** ▶ 한 문장 듣기 (읽는 중이면 ■ 멈춤) — 등록 결과와 듣기 목록이 같이 쓴다. */
+export function playButton(id: string, text: string): HTMLElement {
+  const on = speakingId() === id;
+  return h(
+    'button',
+    { class: `play${on ? ' on' : ''}`, 'aria-label': on ? '멈춤' : '듣기', onclick: () => (on ? stopSpeaking() : speak({ id, text })) },
+    on ? '■' : '▶'
   );
 }

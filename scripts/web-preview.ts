@@ -12,6 +12,7 @@ import { kstDate, addDays, applyReview, pickDueEntries, normalizeVocabKey } from
 import { applyQuizSent, pickQuizEntries, normalizeWritingKey, sameWritingAnswer, applyWritingResult, isWritingRetryDue } from '../src/domain/writing';
 import { buildMissions, summarize, computeStreak, lastDays, normalizeSettings, emptyDay, DEFAULT_SETTINGS, type DayRecord } from '../src/domain/missions';
 import { FR_GRAMMAR, pickLangEntries, isFreshOrDue, sessionSize, sameLangAnswer, type LangEntry, type LangLesson } from '../src/domain/lang';
+import { byListeningOrder, type ListeningEntry } from '../src/domain/listening';
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 
 const PORT = Number(process.env.PORT ?? 4173);
@@ -63,6 +64,11 @@ let writing: WritingEntry[] = [
   // 두 번째 문장은 어제 틀려서 오늘 다시 쓸 문장 (다시 쓰기 미리보기)
   ...(i === 1 ? { box: 1, nextReview: today, missCount: 1, lastAttempted: addDays(today, -1), lastResult: 'wrong' as const } : {}),
 }));
+let listening: ListeningEntry[] = [
+  'The lecture will focus on the migration patterns of monarch butterflies.',
+  'Could you tell me where the registrar\'s office is?',
+  'I was wondering if I could get an extension on the paper.',
+].map((text, i) => ({ pageId: id(500 + i), text, key: text.toLowerCase(), source: 'Web', createdDate: addDays(today, -1), seq: i }));
 const days = new Map<string, DayRecord>();
 for (const n of [1, 2, 3, 5, 6, 8, 9, 10, 11, 14, 20, 21, 22, 30]) days.set(addDays(today, -n), { ...emptyDay(addDays(today, -n)), done: 5, total: 5, complete: true });
 for (const n of [4, 7, 15]) days.set(addDays(today, -n), { ...emptyDay(addDays(today, -n)), done: 2, total: 5, complete: false });
@@ -76,7 +82,7 @@ function todayPayload() {
   const missions = buildMissions(settings, d, {
     vocabDue: due.length,
     vocabReviewedToday: vocab.filter((e) => e.lastReviewed === today).length,
-    addedToday: [...vocab, ...writing].filter((e) => e.createdDate === today).length,
+    addedToday: [...vocab, ...writing, ...listening].filter((e) => e.createdDate === today).length,
     writingAvailable: quizAll.length,
   });
   const summary = summarize(missions);
@@ -196,7 +202,7 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
   const w = () => writing.find((e) => e.pageId === body.pageId)!;
   switch (`${method} ${url}`) {
     case 'GET /api/today': return [200, todayPayload()];
-    case 'GET /api/library': return [200, { vocab, writing }];
+    case 'GET /api/library': return [200, { vocab, writing, listening: [...listening].sort(byListeningOrder) }];
     case 'GET /api/tech': return [200, TECH];
     case 'POST /api/vocab/review': {
       const e = v();
@@ -253,6 +259,11 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
       const outcomes = String(body.text).split('\n').map((l) => l.trim()).filter(Boolean).map((input, i) => {
         if (/[가-힣]/.test(input.split('::')[0])) return { input, ok: false, error: '영어만 적어 주세요. 뜻을 같이 적으려면 "표현 :: 뜻"' };
         const pageId = id(Date.now() % 1e9 + i);
+        if (body.target === 'listening') {
+          const e: ListeningEntry = { pageId, text: input, source: 'Web', createdDate: today, seq: Date.now() * 100 + i };
+          listening.push(e);
+          return { input, ok: true, listening: e };
+        }
         if (body.target === 'writing') {
           const e: WritingEntry = { pageId, text: input, korean: '(미리보기) 한국어 문제', quizCount: 0, status: 'active', source: 'Web', createdDate: today };
           writing.push(e);
@@ -263,6 +274,25 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
         return { input, ok: true, vocab: e };
       });
       return [200, { outcomes, today: todayPayload() }];
+    }
+    case 'POST /api/extract':
+      // 미리보기용 가짜 — 실제로는 Bedrock이 캡처를 읽는다
+      if (typeof body.image !== 'string' || !body.image) return [400, { error: '이미지가 필요해요' }];
+      return [200, {
+        lines: body.target === 'vocab'
+          ? ['meticulous :: 꼼꼼한', 'come up with', 'substantial', 'in the long run', 'feasible', 'account for', 'prevalent']
+          : ['The professor explains how coral reefs form.', 'Students are expected to submit their proposals by Friday.', 'What does the woman imply about the library?'],
+        remaining: 39,
+      }];
+    case 'POST /api/listening/update': {
+      const e = listening.find((x) => x.pageId === body.pageId);
+      if (!e) return [404, { error: '없는 문장이에요' }];
+      if (body.action === 'delete') {
+        listening = listening.filter((x) => x.pageId !== body.pageId);
+        return [200, { ok: true, today: todayPayload() }];
+      }
+      e.text = String(body.text ?? '').trim() || e.text;
+      return [200, { entry: e, today: todayPayload() }];
     }
     case 'POST /api/checkin': {
       const d = day();

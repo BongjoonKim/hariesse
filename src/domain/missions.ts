@@ -80,6 +80,8 @@ export interface DayRecord {
   book?: { done: boolean; memo?: string };
   /** 오늘 AI 검수(`/api/review`)를 부른 횟수 — 하루 상한용 */
   aiReviews?: number;
+  /** 오늘 캡처에서 글 뽑기(`/api/extract`)를 부른 횟수 — 하루 상한용 */
+  extracts?: number;
   /** 마지막으로 계산한 결과 — 연속 기록·달력용 */
   done?: number;
   total?: number;
@@ -96,7 +98,7 @@ export interface DayStats {
   vocabDue: number;
   /** 오늘 복습한 표현 수 */
   vocabReviewedToday: number;
-  /** 오늘 추가된 표현 + 문장 수 */
+  /** 오늘 추가된 표현 + 문장(Writing·듣기) 수 */
   addedToday: number;
   /** 출제할 수 있는 Writing 문장 수 */
   writingAvailable: number;
