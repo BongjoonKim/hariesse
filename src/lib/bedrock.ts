@@ -80,7 +80,7 @@ function extractJson(text: string): Curation {
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 /** InvokeModel 요청 본문 (순수함수). */
-export function buildInvokeBody(system: string, user: string, maxTokens: number, effort?: Effort): Record<string, unknown> {
+export function buildInvokeBody(system: string, user: string | unknown[], maxTokens: number, effort?: Effort): Record<string, unknown> {
   return {
     anthropic_version: 'bedrock-2023-05-31',
     max_tokens: maxTokens,
@@ -94,7 +94,8 @@ export async function invokeClaude(
   modelId: string,
   region: string,
   system: string,
-  user: string,
+  /** 글, 또는 content 블록 배열(이미지 + 글 — src/lib/bedrock-vision.ts) */
+  user: string | unknown[],
   maxTokens: number,
   effort?: Effort
 ): Promise<string> {

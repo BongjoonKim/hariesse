@@ -1,4 +1,4 @@
-import type { Lang, LangEntry, LangPayload, LibraryPayload, TechPayload, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
+import type { Lang, LangEntry, LangPayload, LibraryPayload, ListeningEntry, TechPayload, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
 
 /** 앱 상태 + API 호출. 화면(views)은 여기 상태를 읽어 그리고, 바꾸고 나면 rerender()를 부른다. */
 
@@ -106,6 +106,20 @@ export function upsertWriting(entry: WritingEntry): void {
   const i = state.lib.writing.findIndex((e) => e.pageId === entry.pageId);
   if (i === -1) state.lib.writing.push(entry);
   else state.lib.writing[i] = entry;
+}
+/** 듣기 문장 (등록순) */
+export function listeningList(): ListeningEntry[] {
+  return state.lib?.listening ?? [];
+}
+export function upsertListening(entry: ListeningEntry): void {
+  if (!state.lib) return;
+  const list = (state.lib.listening ??= []);
+  const i = list.findIndex((e) => e.pageId === entry.pageId);
+  if (i === -1) list.push(entry);
+  else list[i] = entry;
+}
+export function removeListening(id: string): void {
+  if (state.lib) state.lib.listening = listeningList().filter((e) => e.pageId !== id);
 }
 export function removeVocab(id: string): void {
   if (state.lib) state.lib.vocab = state.lib.vocab.filter((e) => e.pageId !== id);

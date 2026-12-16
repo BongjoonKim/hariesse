@@ -2,6 +2,7 @@ import type { Mission, MissionSettings, DaySummary } from '../domain/missions';
 import type { TechArticle } from './study-store';
 import type { SentenceReview, VocabEntry, WritingEntry } from './types';
 import type { Lang, LangEntry, LangLesson } from '../domain/lang';
+import type { AddTarget, ListeningEntry } from '../domain/listening';
 
 /** 웹 API 응답 형식 — WebFn(src/handlers/web)과 프론트(web/src)가 같이 쓴다. 타입만 둔다. */
 
@@ -31,6 +32,8 @@ export interface TodayPayload {
 export interface LibraryPayload {
   vocab: VocabEntry[];
   writing: WritingEntry[];
+  /** 듣기 문장 (등록순) */
+  listening: ListeningEntry[];
 }
 
 export interface TechLesson {
@@ -57,6 +60,14 @@ export interface AddOutcome {
   error?: string;
   vocab?: VocabEntry;
   writing?: WritingEntry;
+  listening?: ListeningEntry;
+}
+
+/** `POST /api/extract` 응답 — 캡처(이미지)에서 뽑은 줄. 저장하지 않는다: 등록 창에 넣어 확인한 뒤 `/api/add`로 보낸다. */
+export interface ExtractPayload {
+  lines: string[];
+  /** 오늘 남은 횟수 */
+  remaining: number;
 }
 
 /** `POST /api/review` 응답 */
@@ -88,5 +99,5 @@ export interface LangPayload {
   canGenerate: boolean;
 }
 
-export type { Lang, LangEntry, LangLesson };
+export type { Lang, LangEntry, LangLesson, AddTarget, ListeningEntry };
 export type { SentenceReview, TechArticle, Mission, MissionSettings, DaySummary, VocabEntry, WritingEntry };

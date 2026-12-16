@@ -3,6 +3,7 @@ import { ENV } from '../../lib/constants';
 import { getLearningProgress } from '../../lib/dynamo';
 import { enrichWriting, reviewSentence } from '../../lib/bedrock';
 import { generateLangBatch, composeLangSentence, reviewLangSentence } from '../../lib/bedrock-lang';
+import { extractLinesFromImage } from '../../lib/bedrock-vision';
 import { captureExpression } from '../../lib/vocab-capture';
 import {
   listVocab,
@@ -19,6 +20,8 @@ import {
   listDeliveredSince,
   listLang,
   createLang,
+  listListening,
+  createListening,
   type VocabFields,
   type WritingFields,
 } from '../../lib/study-store';
@@ -84,9 +87,20 @@ import {
   type LangEntry,
   type LangState,
 } from '../../domain/lang';
+import {
+  LISTENING_MAX_LINES,
+  LISTENING_TEXT_MAX,
+  EXTRACT_DAILY_CAP,
+  EXTRACT_MAX_BASE64,
+  isAddTarget,
+  isExtractMediaType,
+  normalizeListeningKey,
+  byListeningOrder,
+  type ListeningEntry,
+} from '../../domain/listening';
 import { CURRICULUM } from '../../domain/curriculum';
 import { findLesson } from '../../domain/learning';
-import type { AddOutcome, LangPayload, LibraryPayload, ReviewPayload, TechPayload, TodayPayload } from '../../lib/web-types';
+import type { AddOutcome, ExtractPayload, LangPayload, LibraryPayload, ReviewPayload, TechPayload, TodayPayload } from '../../lib/web-types';
 import type { VocabEntry, WritingEntry } from '../../lib/types';
 
 /**
@@ -193,6 +207,10 @@ export const handler = async (event: UrlEvent = {}): Promise<UrlResponse> => {
         return json(200, await updateWriting(cfg, table, body));
       case 'POST /api/add':
         return json(200, await add(cfg, table, body));
+      case 'POST /api/extract':
+        return json(200, await extract(cfg, table, body));
+      case 'POST /api/listening/update':
+        return json(200, await updateListening(cfg, table, body));
       case 'POST /api/checkin':
         return json(200, await checkin(cfg, table, body));
       case 'POST /api/settings':
@@ -257,9 +275,10 @@ async function loadSettings(table: string): Promise<MissionSettings> {
 
 async function today(_cfg: AppConfig, table: string): Promise<TodayPayload> {
   const date = kstDate();
-  const [vocab, writing, day, settings, days] = await Promise.all([
+  const [vocab, writing, listening, day, settings, days] = await Promise.all([
     listVocab(table),
     listWriting(table),
+    listListening(table),
     getDay(table, date),
     loadSettings(table),
     listDaysSince(table, '2000-01-01'),
@@ -271,7 +290,7 @@ async function today(_cfg: AppConfig, table: string): Promise<TodayPayload> {
   const missions = buildMissions(settings, day, {
     vocabDue: due.length,
     vocabReviewedToday: vocab.filter((e) => e.lastReviewed === date).length,
-    addedToday: [...vocab, ...writing].filter((e) => e.createdDate === date).length,
+    addedToday: [...vocab, ...writing, ...listening].filter((e) => e.createdDate === date).length,
     writingAvailable: quizAll.length,
   });
   const summary = summarize(missions);
@@ -304,8 +323,8 @@ async function today(_cfg: AppConfig, table: string): Promise<TodayPayload> {
 }
 
 async function library(table: string): Promise<LibraryPayload> {
-  const [vocab, writing] = await Promise.all([listVocab(table), listWriting(table)]);
-  return { vocab, writing };
+  const [vocab, writing, listening] = await Promise.all([listVocab(table), listWriting(table), listListening(table)]);
+  return { vocab, writing, listening: listening.sort(byListeningOrder) };
 }
 
 async function tech(cfg: AppConfig): Promise<TechPayload> {
@@ -712,9 +731,10 @@ async function updateLang(table: string, lang: Lang, body: Body) {
 
 async function add(cfg: AppConfig, table: string, body: Body) {
   const text = typeof body.text === 'string' ? body.text : '';
-  const target = body.target === 'writing' ? 'writing' : 'vocab';
+  const target = isAddTarget(body.target) ? body.target : 'vocab';
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   if (lines.length === 0) throw new HttpError(400, '등록할 내용을 적어 주세요');
+  if (target === 'listening') return addListening(cfg, table, lines);
   if (lines.length > ADD_MAX_LINES) throw new HttpError(400, `한 번에 ${ADD_MAX_LINES}줄까지 등록할 수 있어요`);
   const date = kstDate();
   const outcomes: AddOutcome[] = [];
@@ -772,6 +792,95 @@ async function addWriting(
     console.warn(`writing enrich 실패 "${text}": ${(err as Error).message}`);
   }
   return createWriting(table, fields, date);
+}
+
+// ---------------------------------------------------------------- 듣기 · 캡처에서 가져오기
+
+/**
+ * 듣기 문장 등록. 글만 저장한다 — 읽어 주는 건 기기(브라우저 음성 합성)라 줄마다 AI를 부르지 않는다. 그래서 한 번에 더 많이 받는다.
+ */
+async function addListening(cfg: AppConfig, table: string, lines: string[]) {
+  if (lines.length > LISTENING_MAX_LINES) throw new HttpError(400, `한 번에 ${LISTENING_MAX_LINES}줄까지 등록할 수 있어요`);
+  const date = kstDate();
+  const known = await listListening(table);
+  const keys = new Map(known.map((e) => [e.key ?? normalizeListeningKey(e.text), e]));
+  const outcomes: AddOutcome[] = [];
+  const seqBase = Date.now() * 100;
+  for (const [i, line] of lines.entries()) {
+    try {
+      if (hasKoreanInstruction(line) || !/[A-Za-z]/.test(line)) {
+        outcomes.push({ input: line, ok: false, error: '읽어 줄 영어 문장만 적어 주세요' });
+        continue;
+      }
+      if (line.length > LISTENING_TEXT_MAX) {
+        outcomes.push({ input: line, ok: false, error: `한 줄은 ${LISTENING_TEXT_MAX}자까지예요` });
+        continue;
+      }
+      const key = normalizeListeningKey(line);
+      const same = keys.get(key);
+      if (same) {
+        outcomes.push({ input: line, ok: true, repeated: true, listening: same });
+        continue;
+      }
+      const entry = await createListening(table, { text: line, key, source: 'Web', seq: seqBase + i }, date);
+      keys.set(key, entry);
+      outcomes.push({ input: line, ok: true, listening: entry });
+    } catch (err) {
+      console.error(`web add(listening) 실패 "${line}": ${(err as Error).message}`);
+      outcomes.push({ input: line, ok: false, error: '저장하지 못했어요' });
+    }
+  }
+  return { outcomes, today: await today(cfg, table) };
+}
+
+async function updateListening(cfg: AppConfig, table: string, body: Body) {
+  const pageId = pageIdOf(body);
+  const entry = await getEntry<ListeningEntry>(table, 'LISTENING', pageId);
+  if (!entry) throw new HttpError(404, '없는 문장이에요');
+  if (body.action === 'delete') {
+    await trashEntry(table, 'LISTENING', pageId);
+    return { ok: true, today: await today(cfg, table) };
+  }
+  if (body.action !== undefined) throw new HttpError(400, '모르는 action');
+  const text = optionalText(body.text, LISTENING_TEXT_MAX + 1)?.replace(/\s+/g, ' ');
+  if (!text || !/[A-Za-z]/.test(text) || hasKoreanInstruction(text)) throw new HttpError(400, '읽어 줄 영어 문장을 적어 주세요');
+  if (text.length > LISTENING_TEXT_MAX) throw new HttpError(400, `한 줄은 ${LISTENING_TEXT_MAX}자까지예요`);
+  const key = normalizeListeningKey(text);
+  if ((await listListening(table)).some((e) => e.pageId !== pageId && (e.key ?? normalizeListeningKey(e.text)) === key)) {
+    throw new HttpError(409, '같은 문장이 이미 있어요');
+  }
+  const merged = await updateEntry<ListeningEntry>(table, 'LISTENING', pageId, { text, key });
+  if (!merged) throw new HttpError(404, '없는 문장이에요');
+  return { entry: merged, today: await today(cfg, table) };
+}
+
+/**
+ * 캡처(이미지)에서 등록할 영어를 뽑는다. 저장하지 않는다 — 줄 목록만 돌려주고, 웹·앱이 등록 창에 넣어 사용자가 확인한 뒤 `/api/add`로 보낸다.
+ * 이미지도 어디에 남기지 않는다(로그에도 찍지 않는다). 하루 `EXTRACT_DAILY_CAP`번까지 — 호출마다 Bedrock 1회.
+ */
+async function extract(cfg: AppConfig, table: string, body: Body): Promise<ExtractPayload> {
+  const target = isAddTarget(body.target) ? body.target : 'vocab';
+  if (!isExtractMediaType(body.mediaType)) throw new HttpError(400, 'JPEG·PNG·WebP·GIF 이미지만 받아요');
+  const data = typeof body.image === 'string' ? body.image : '';
+  if (!data || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new HttpError(400, '이미지가 필요해요');
+  if (data.length > EXTRACT_MAX_BASE64) throw new HttpError(413, '이미지가 너무 커요');
+
+  const date = kstDate();
+  const used = (await getDay(table, date)).extracts ?? 0;
+  if (used >= EXTRACT_DAILY_CAP) throw new HttpError(429, '오늘 캡처 가져오기 횟수를 다 썼어요. 내일 다시 해 주세요.');
+
+  let lines: string[];
+  try {
+    lines = await extractLinesFromImage(cfg.writingModelId, cfg.bedrockRegion, { data, mediaType: body.mediaType, target });
+  } catch (err) {
+    console.error(`web extract 실패: ${(err as Error).message}`);
+    throw new HttpError(502, '캡처를 읽지 못했어요. 잠시 후 다시 해 주세요.');
+  } finally {
+    // 실패해도 Bedrock은 불렀다 — 읽는 동안 다른 요청이 하루 기록을 바꿨을 수 있어 다시 읽고 센다
+    const day = await getDay(table, date);
+    await putDay(table, { ...day, extracts: (day.extracts ?? 0) + 1 });
+  }
+  return { lines, remaining: Math.max(0, EXTRACT_DAILY_CAP - used - 1) };
 }
 
 // ---------------------------------------------------------------- 체크인 (기술 글 · 독서)
