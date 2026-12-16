@@ -374,8 +374,15 @@ function writeCard(s: WriteSession): Child {
         spellcheck: false,
         value: s.answer,
         oninput: (e: Event) => (s.answer = (e.target as HTMLTextAreaElement).value),
+        // 모바일 자판의 줄바꿈 키도 '보내기'로 보이게
+        enterkeyhint: 'send',
         onkeydown: (e: KeyboardEvent) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit();
+          // Enter = 확인, Shift+Enter = 줄바꿈. 글자 조합 중(프랑스어 악센트 등)의 Enter는 조합 확정이라 건드리지 않는다
+          if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+          e.preventDefault();
+          // 빈 칸에서 실수로 누른 Enter가 '모르겠어요'(틀림)로 기록되지 않게. 꾹 누른 반복 입력도 무시
+          if (e.repeat || !s.answer.trim()) return;
+          void submit();
         },
       }),
       lang && accentBar(s, lang)
