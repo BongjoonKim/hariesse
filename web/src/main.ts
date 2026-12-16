@@ -4,6 +4,7 @@ import { todayView } from './today';
 import { focusSession, sessionKey, sessionView } from './session';
 import { vocabView, writingView } from './library';
 import { loginView, meView, readView } from './pages';
+import { langView } from './lang';
 
 /** 진입점 — 해시 라우터 + 하단 탭. */
 
@@ -11,6 +12,7 @@ const TABS: [hash: string, icon: string, label: string][] = [
   ['#/', '🎯', '오늘'],
   ['#/vocab', '🧠', '단어장'],
   ['#/writing', '✍️', '문장'],
+  ['#/fr', '🇫🇷', '프랑스어'],
   ['#/read', '📰', '읽기'],
   ['#/me', '📈', '기록'],
 ];
@@ -21,6 +23,7 @@ function view(route: string): Child {
   switch (route) {
     case '#/vocab': return vocabView();
     case '#/writing': return writingView();
+    case '#/fr': return langView('fr');
     case '#/read': return readView();
     case '#/me': return meView();
     case '#/session': return sessionView();

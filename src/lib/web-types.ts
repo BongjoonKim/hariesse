@@ -1,6 +1,7 @@
 import type { Mission, MissionSettings, DaySummary } from '../domain/missions';
 import type { TechArticle } from './study-store';
 import type { SentenceReview, VocabEntry, WritingEntry } from './types';
+import type { Lang, LangEntry, LangLesson } from '../domain/lang';
 
 /** 웹 API 응답 형식 — WebFn(src/handlers/web)과 프론트(web/src)가 같이 쓴다. 타입만 둔다. */
 
@@ -67,4 +68,25 @@ export interface ReviewPayload {
   entry?: WritingEntry;
 }
 
+/** `GET /api/lang/<lang>` — 외국어 쓰기 연습 화면 한 벌. 바꾸는 요청도 응답의 `lang`에 이걸 돌려준다. */
+export interface LangPayload {
+  lang: Lang;
+  /** 등록순 */
+  entries: LangEntry[];
+  /** 출제 순서 (오늘 이미 쓴 문장 제외): 다시 쓸 날이 된 것 → 안 써 본 것(내 문장 먼저) → 나머지 */
+  quizIds: string[];
+  /** 그중 다시 쓸 날이 된 문장 */
+  retryIds: string[];
+  /** 오늘 써 본 문장 수와 하루 목표 */
+  doneToday: number;
+  goal: number;
+  /** 마지막으로 받은 문법 설명 */
+  lesson?: LangLesson;
+  /** 내 일상 소개 */
+  about?: string;
+  /** 오늘 문제를 더 만들 수 있는지 (하루 상한) */
+  canGenerate: boolean;
+}
+
+export type { Lang, LangEntry, LangLesson };
 export type { SentenceReview, TechArticle, Mission, MissionSettings, DaySummary, VocabEntry, WritingEntry };
