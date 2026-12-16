@@ -1,9 +1,10 @@
 import { h, type Child } from './dom';
-import { act, api, go, rerender, state, toast, upsertVocab, upsertWriting, vocabById, writingById } from './app';
-import type { ReviewPayload, SentenceReview, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
+import { act, api, go, langById, rerender, state, toast, upsertLang, upsertVocab, upsertWriting, vocabById, writingById } from './app';
+import type { Lang, LangEntry, LangPayload, ReviewPayload, SentenceReview, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
+import { LANG_SPEC } from '../../src/domain/lang';
 import { diffEdits, diffWords, type DiffOp } from '../../src/domain/text-diff';
 
-/** 문제 풀이 화면 — 단어 복습(플래시카드)과 Writing 영작. 한 번에 하나만 진행한다. */
+/** 문제 풀이 화면 — 단어 복습(플래시카드), Writing 영작, 외국어(프랑스어) 쓰기. 한 번에 하나만 진행한다. */
 
 interface ReviewSession {
   kind: 'review';
@@ -18,6 +19,8 @@ interface ReviewSession {
 
 interface WriteSession {
   kind: 'write';
+  /** 있으면 외국어 쓰기 연습 — 문장·API만 다르고 화면과 다시 쓰기 규칙은 영작과 같다 */
+  lang?: Lang;
   title: string;
   ids: string[];
   index: number;
@@ -44,10 +47,11 @@ export function startReview(ids: string[], title: string): void {
   go('#/session');
 }
 
-export function startWriting(ids: string[], title: string): void {
+export function startWriting(ids: string[], title: string, lang?: Lang): void {
   if (ids.length === 0) return toast('연습할 문장이 없어요');
   session = {
     kind: 'write',
+    lang,
     title,
     ids,
     index: 0,
@@ -56,7 +60,7 @@ export function startWriting(ids: string[], title: string): void {
     hints: [],
     firstTry: 0,
     retried: 0,
-    retryIds: new Set(state.today?.retryIds ?? []),
+    retryIds: new Set((lang ? state.langs[lang]?.retryIds : state.today?.retryIds) ?? []),
     busy: false,
   };
   go('#/session');
@@ -80,8 +84,9 @@ export function startDailyWriting(): void {
 }
 
 function close(): void {
+  const back = session?.kind === 'write' && session.lang ? `#/${session.lang}` : '#/';
   session = undefined;
-  go('#/');
+  go(back);
 }
 
 function top(s: ReviewSession | WriteSession): HTMLElement {
@@ -117,7 +122,7 @@ function finished(s: ReviewSession | WriteSession): Child {
     ),
     s.kind === 'write' && s.ids.length - s.firstTry > 0 && h('p', { class: 'small muted' }, '🔁 한 번에 못 맞힌 문장은 내일 다시 나와요. 맞히면 3·7·14·30일 뒤로 점점 미뤄요.'),
     more > 0 && h('button', { class: 'btn ghost', onclick: () => startReview(state.today!.dueIds, '밀린 복습') }, `밀린 ${more}개 더 하기`),
-    h('button', { class: 'btn', onclick: close }, '오늘로 돌아가기')
+    h('button', { class: 'btn', onclick: close }, s.kind === 'write' && s.lang ? '돌아가기' : '오늘로 돌아가기')
   );
 }
 
@@ -206,8 +211,42 @@ function whenLabel(date: string, today: string | undefined): string {
   return `${m}월 ${d}일`;
 }
 
+/** 모범 문장 소리 내어 듣기 (브라우저 음성 합성 — 그 언어 음성이 없는 기기에서는 버튼을 안 보인다) */
+function speak(text: string, locale: string): void {
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = locale;
+  u.rate = 0.9;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(u);
+}
+const canSpeak = (): boolean => typeof window.speechSynthesis !== 'undefined';
+
+/** 자판에 없는 글자 — 누르면 입력칸의 커서 자리에 들어간다 */
+const ACCENTS: Record<Lang, string[]> = { fr: ['é', 'è', 'ê', 'à', 'â', 'ç', 'ù', 'û', 'î', 'ô', 'œ', '’'] };
+
+function accentBar(s: WriteSession, lang: Lang): HTMLElement {
+  const insert = (ch: string) => {
+    const el = document.getElementById('answer') as HTMLTextAreaElement | null;
+    if (!el) return;
+    const at = el.selectionStart ?? el.value.length;
+    el.value = el.value.slice(0, at) + ch + el.value.slice(el.selectionEnd ?? at);
+    s.answer = el.value;
+    el.focus();
+    el.setSelectionRange(at + ch.length, at + ch.length);
+  };
+  return h(
+    'div',
+    { class: 'accents', 'aria-label': '악센트 글자 넣기' },
+    // mousedown을 막아 입력칸의 포커스(휴대폰 자판)가 닫히지 않게 한다
+    ACCENTS[lang].map((ch) => h('button', { type: 'button', lang, onmousedown: (e: Event) => e.preventDefault(), onclick: () => insert(ch) }, ch))
+  );
+}
+
 function writeCard(s: WriteSession): Child {
-  const entry = writingById(s.ids[s.index]);
+  const lang = s.lang;
+  const entry: (WritingEntry & Partial<LangEntry>) | undefined = lang ? langById(lang, s.ids[s.index]) : writingById(s.ids[s.index]);
+  const base = lang ? `/lang/${lang}` : '/writing';
+  const textLang = lang ?? 'en';
   if (!entry) {
     s.index++;
     return sessionView();
@@ -259,10 +298,16 @@ function writeCard(s: WriteSession): Child {
         'div',
         { class: 'card stack' },
         h('p', { class: 'muted small' }, entry.korean),
+        entry.context && h('p', { class: 'small', lang: textLang }, `🗣 ${entry.context}`),
         h('div', { class: `verdict${s.result.match || aiCorrect ? ' good' : ''}` }, verdict),
-        h('div', { class: 'model', lang: 'en' }, diff.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), ' '])),
-        s.answer.trim() && !s.result.match && h('div', { class: 'mine', lang: 'en' }, '내가 쓴 것: ', diff.mine.map((w) => [w.hit ? w.text : h('s', null, w.text), ' '])),
-        ai && aiFeedback(ai, s.answer),
+        h(
+          'div',
+          { class: 'model', lang: textLang },
+          diff.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), ' ']),
+          lang && canSpeak() && h('button', { class: 'speak', type: 'button', 'aria-label': '모범 문장 듣기', onclick: () => speak(model, LANG_SPEC[lang].locale) }, '🔊')
+        ),
+        s.answer.trim() && !s.result.match && h('div', { class: 'mine', lang: textLang }, '내가 쓴 것: ', diff.mine.map((w) => [w.hit ? w.text : h('s', null, w.text), ' '])),
+        ai && aiFeedback(ai, s.answer, textLang),
         entry.note && h('div', { class: 'answer' }, h('div', { class: 'note' }, `📒 문장 메모: ${entry.note}`)),
         schedule && h('div', { class: 'small muted' }, schedule)
       ),
@@ -284,10 +329,11 @@ function writeCard(s: WriteSession): Child {
     if (s.busy) return;
     s.busy = true;
     rerender();
-    const res = await act<{ entry: WritingEntry; match: boolean; today: TodayPayload }>('/writing/attempt', { pageId: entry.pageId, answer: s.answer });
+    const res = await act<{ entry: WritingEntry; match: boolean; today: TodayPayload; lang?: LangPayload }>(`${base}/attempt`, { pageId: entry.pageId, answer: s.answer });
     s.busy = false;
     if (res) {
-      upsertWriting(res.entry);
+      if (lang) upsertLang(res.entry as LangEntry);
+      else upsertWriting(res.entry);
       s.result = { match: res.match, entry: res.entry };
       if (res.match) countPass(s);
       // 그대로 쓰지 않았으면 AI가 판정하고 틀린 곳과 더 나은 영작을 알려 준다 (빈 답 = 모르겠어요는 제외)
@@ -308,14 +354,22 @@ function writeCard(s: WriteSession): Child {
             .filter(Boolean)
             .join(' · ')
         ),
+      entry.context &&
+        h(
+          'div',
+          { class: 'bubble' },
+          h('div', { lang: textLang }, `🗣 ${entry.context}`),
+          entry.contextKo && h('div', { class: 'small muted' }, entry.contextKo)
+        ),
+      entry.context && h('span', { class: 'small muted' }, '이렇게 대답해 보세요'),
       h('div', { class: 'prompt' }, entry.korean),
       s.hints.length > 0 &&
         h('ul', { class: 'fixes small' }, s.hints.map((why) => h('li', null, `💡 ${why}`))),
       h('textarea', {
         id: 'answer',
-        lang: 'en',
+        lang: textLang,
         rows: 3,
-        placeholder: '영어로 써 보세요',
+        placeholder: lang ? `${LANG_SPEC[lang].name}로 써 보세요` : '영어로 써 보세요',
         autocapitalize: 'sentences',
         spellcheck: false,
         value: s.answer,
@@ -323,7 +377,8 @@ function writeCard(s: WriteSession): Child {
         onkeydown: (e: KeyboardEvent) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void submit();
         },
-      })
+      }),
+      lang && accentBar(s, lang)
     ),
     h(
       'div',
@@ -349,10 +404,11 @@ async function askAi(s: WriteSession, result: NonNullable<WriteSession['result']
   result.ai = 'loading';
   try {
     // record: 판정을 다시 쓰기 일정에 반영한다 (그날의 첫 판정만 — 서버가 정한다)
-    const res = await api<ReviewPayload>('/review', { pageId, answer: s.answer, record: true });
+    const res = await api<ReviewPayload>(s.lang ? `/lang/${s.lang}/review` : '/review', { pageId, answer: s.answer, record: true });
     result.ai = res.review;
     if (res.entry) {
-      upsertWriting(res.entry);
+      if (s.lang) upsertLang(res.entry as LangEntry);
+      else upsertWriting(res.entry);
       result.entry = res.entry;
     }
     if (res.review.verdict === 'correct') countPass(s);
@@ -386,10 +442,11 @@ const VERDICT_LABEL: Record<SentenceReview['verdict'], string> = {
   wrong: '❌ 뜻이 달라요',
 };
 
-function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: string): HTMLElement {
-  if (ai === 'loading') return h('div', { class: 'ai-box muted small' }, '🤖 AI가 내 영작을 보는 중…');
+function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: string, textLang = 'en'): HTMLElement {
+  if (ai === 'loading') return h('div', { class: 'ai-box muted small' }, '🤖 AI가 내 문장을 보는 중…');
   if (!('verdict' in ai)) return h('div', { class: 'ai-box muted small' }, `🤖 AI 피드백을 못 받았어요: ${ai.error}`);
-  const edits = ai.verdict !== 'correct' && ai.corrected.trim() !== answer.trim() ? diffEdits(answer, ai.corrected) : undefined;
+  // 프랑스어는 맞은 답(correct)에도 악센트를 바로잡은 문장이 올 수 있다 — 그것도 보여 준다
+  const edits = ai.corrected.trim() !== answer.trim() ? diffEdits(answer, ai.corrected) : undefined;
   return h(
     'div',
     { class: 'ai-box' },
@@ -400,9 +457,9 @@ function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: 
         'div',
         { class: 'ai-sec' },
         h('div', { class: 'small muted' }, '내 문장에서 틀린 곳'),
-        h('div', { class: 'model edits', lang: 'en' }, mineWithMistakes(edits)),
+        h('div', { class: 'model edits', lang: textLang }, mineWithMistakes(edits)),
         h('div', { class: 'small muted' }, '이렇게 고치면 돼요'),
-        h('div', { class: 'model', lang: 'en' }, edits.filter((o) => o.op !== 'del').map((o) => [o.op === 'ins' ? h('mark', null, o.text) : o.text, ' ']))
+        h('div', { class: 'model', lang: textLang }, edits.filter((o) => o.op !== 'del').map((o) => [o.op === 'ins' ? h('mark', null, o.text) : o.text, ' ']))
       ),
     ai.fixes.length > 0 &&
       h(
@@ -412,7 +469,7 @@ function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: 
           h(
             'li',
             null,
-            h('span', { lang: 'en' }, f.from ? h('s', null, f.from) : h('span', { class: 'muted' }, '(빠짐)'), ' → ', h('b', null, f.to || '(삭제)')),
+            h('span', { lang: textLang }, f.from ? h('s', null, f.from) : h('span', { class: 'muted' }, '(빠짐)'), ' → ', h('b', null, f.to || '(삭제)')),
             f.why && h('div', { class: 'small muted' }, f.why)
           )
         )
@@ -422,7 +479,7 @@ function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: 
         'div',
         { class: 'ai-sec' },
         h('div', { class: 'small muted' }, '✨ 이렇게 쓰면 더 자연스러워요'),
-        h('div', { class: 'better', lang: 'en' }, ai.better),
+        h('div', { class: 'better', lang: textLang }, ai.better),
         ai.betterWhy && h('div', { class: 'small' }, ai.betterWhy)
       ),
     ai.comment && h('div', { class: 'note' }, `📌 ${ai.comment}`)

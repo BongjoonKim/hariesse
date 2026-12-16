@@ -17,10 +17,19 @@ export interface DiffOp {
   text: string;
 }
 
-const loose = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
+// 글자는 유니코드로 본다 — 프랑스어 연습(été, ça)도 같은 비교를 쓴다. 악센트가 다르면 다른 단어로 표시한다(어디에 악센트가 붙는지 보이게).
+const loose = (w: string) => w.toLowerCase().replace(/[‘’`]/g, "'").replace(/[^\p{L}\p{N}']/gu, '');
 const strict = (w: string) => w.replace(/[\s-]/g, '');
 
-const tokens = (s: string) => s.trim().split(/\s+/).filter(Boolean);
+/** 공백으로 나눈다. 문장부호만 있는 토막(프랑스어의 ` ?`, ` !`, ` :`)은 앞 단어에 붙인다 — 혼자 두면 '틀린 단어'로 표시된다. */
+function tokens(s: string): string[] {
+  const out: string[] = [];
+  for (const t of s.trim().split(/\s+/).filter(Boolean)) {
+    if (out.length > 0 && !/[\p{L}\p{N}]/u.test(t)) out[out.length - 1] += ` ${t}`;
+    else out.push(t);
+  }
+  return out;
+}
 
 /** 띄어쓰기만 다른 두 단어(8:30 PM ↔ 8:30PM)를 한 덩어리로 합친다 — 애매한 띄어쓰기를 틀렸다고 표시하지 않게. */
 function joinSplit(words: string[], other: string[], key: (w: string) => string): string[] {

@@ -14,9 +14,9 @@ const day = (d: Partial<ReturnType<typeof emptyDay>> = {}) => ({ ...emptyDay('20
 const byId = (ms: ReturnType<typeof buildMissions>) => Object.fromEntries(ms.map((m) => [m.id, m]));
 
 describe('buildMissions', () => {
-  it('기본 설정이면 5개 미션', () => {
+  it('기본 설정이면 6개 미션', () => {
     const ms = buildMissions(DEFAULT_SETTINGS, day(), stats({ vocabDue: 4 }));
-    expect(ms.map((m) => m.id)).toEqual(['vocab', 'writing', 'add', 'tech', 'book']);
+    expect(ms.map((m) => m.id)).toEqual(['vocab', 'writing', 'french', 'add', 'tech', 'book']);
   });
 
   it('단어 복습 목표는 차례인 것까지만 (상한 = vocabGoal)', () => {
@@ -42,7 +42,7 @@ describe('buildMissions', () => {
   });
 
   it('목표 0 / bookEnabled=false 인 미션은 빠진다', () => {
-    const s = normalizeSettings({ techGoal: 0, addGoal: 0, bookEnabled: false });
+    const s = normalizeSettings({ techGoal: 0, addGoal: 0, frenchGoal: 0, bookEnabled: false });
     expect(buildMissions(s, day(), stats()).map((m) => m.id)).toEqual(['vocab', 'writing']);
   });
 
@@ -55,8 +55,8 @@ describe('buildMissions', () => {
 
 describe('summarize', () => {
   it('전부 끝나야 하루 완료', () => {
-    const all = buildMissions(DEFAULT_SETTINGS, day({ writingIds: ['1', '2', '3', '4', '5'], techIds: ['x'], book: { done: true } }), stats({ addedToday: 3 }));
-    expect(summarize(all)).toEqual({ done: 5, total: 5, complete: true });
+    const all = buildMissions(DEFAULT_SETTINGS, day({ writingIds: ['1', '2', '3', '4', '5'], langIds: { fr: ['a', 'b', 'c', 'd', 'e'] }, techIds: ['x'], book: { done: true } }), stats({ addedToday: 3 }));
+    expect(summarize(all)).toEqual({ done: 6, total: 6, complete: true });
     const some = buildMissions(DEFAULT_SETTINGS, day(), stats({ vocabDue: 2 }));
     expect(summarize(some)).toMatchObject({ done: 0, complete: false });
   });
@@ -96,5 +96,19 @@ describe('normalizeSettings / lastDays', () => {
   });
   it('lastDays는 오래된 날부터 today까지', () => {
     expect(lastDays('2026-11-02', 4)).toEqual(['2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02']);
+  });
+});
+
+describe('프랑스어 미션', () => {
+  it('써 본 문장 수를 세고, 목표는 설정값 그대로다 (문제는 AI가 그날 만든다)', () => {
+    const m = (ids: string[]) => buildMissions(DEFAULT_SETTINGS, day({ langIds: { fr: ids } }), stats()).find((x) => x.id === 'french')!;
+    expect(m([])).toMatchObject({ done: 0, goal: 5, complete: false });
+    expect(m(['1', '2', '3', '4', '5', '6'])).toMatchObject({ done: 5, goal: 5, complete: true });
+  });
+
+  it('이 설정이 생기기 전에 저장된 설정에는 기본 5를 쓴다', () => {
+    const old = { vocabGoal: 3, writingGoal: 2, addGoal: 1, techGoal: 1, bookEnabled: false } as never;
+    expect(normalizeSettings(old, DEFAULT_SETTINGS).frenchGoal).toBe(5);
+    expect(normalizeSettings({ frenchGoal: 0 }, DEFAULT_SETTINGS).frenchGoal).toBe(0);
   });
 });

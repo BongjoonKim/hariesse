@@ -2,6 +2,24 @@
 
 새 세션에서 이 프로젝트를 이어받기 위한 문서.
 
+> 🇫🇷 **2026-12-15 프랑스어 쓰기 연습 (사용자 요청) — develop PR, Prod 미반영.**
+> 사용자 말: "프랑스어와 중국어 중 프랑스어 먼저. 토플과 관련 없다. 듀오링고를 하는데 실제 작문이나 말을 하지 않으니 실력이 느는 것 같지 않다.
+> 내 일상과 관련된 문장을 직접 써 보는 연습. 간단한 문법·쓰기 연습이 많았으면. 간단한 프랑스어 대화나 한국어 문장을 프랑스어로 써 보고 AI가 검증. 중국어도 마찬가지." + "하루에 5문장이면 좋겠다."
+> - **무엇**: 웹 `프랑스어` 탭(`#/fr`, 탭 6개가 됨)과 오늘의 미션 `🇫🇷 프랑스어 쓰기`(기본 5문장, 기록 탭에서 `프랑스어 쓰기` 목표 — 0 = 끔). **이 미션도 하루 완료·연속 기록 조건에 들어간다.**
+>   시작을 누르면(`POST /api/lang/fr/prepare`) 바로 낼 문장이 모자랄 때 Bedrock이 **오늘의 문법 1개 설명 + 문제 5개**(한국어 → 프랑스어 문장 3, 상대의 프랑스어 말에 답하는 대화 2)를 만든다.
+>   문법은 `FR_GRAMMAR` 30개(A1: être → avoir → 관사 → -er 동사 → 부정 → … → 복합과거 → 문장 잇기)를 하루에 하나씩, 다 돌면 조금 긴 문장으로 다시.
+>   "내 일상 소개"(프랑스어 탭, `META/lang-fr.about`)를 적으면 문제가 그 생활에 맞춰 나온다. "내가 하고 싶은 말"을 한국어로 등록하면 AI가 모범 문장을 붙여 문제로 넣고(답은 숨김) 다음 연습에 먼저 나온다.
+>   연습 화면은 Writing 영작과 같은 것(틀린 곳 표시·다시 쓰기·내일 → 3·7·14·30일 간격 반복) + 대화 말풍선, 악센트 글자 버튼(é è ç …), 🔊 모범 문장 듣기(브라우저 음성 합성).
+> - **결정(내가 기본값으로 정함 — 사용자 확인 전)**: ① 문제는 사용자가 등록하는 게 아니라 AI가 매일 만든다(입문자라 모범 문장을 스스로 못 쓰므로). ② 악센트·세디유 누락은 맞음으로 치고 바로잡아 보여 주기만 한다.
+>   ③ 수준은 입문(A1) 고정. ④ 말하기(음성 인식)는 없다 — 쓰기만. ⑤ iOS 앱(`hariesse-ios`)은 안 바꿨다(앱의 `Mission.id`는 문자열이라 새 미션 `french`가 와도 깨지지 않는다).
+> - **구현**: `src/domain/lang.ts`(순수함수) · `src/lib/bedrock-lang.ts`(문제·모범 문장·검수 프롬프트) · WebFn `/api/lang/<lang>/*` · 학습 테이블 `LANG#fr` 파티션 + `META/lang-fr` · `web/src/lang.ts` · `session.ts`의 영작 화면을 언어 인자로 일반화.
+>   `text-diff.ts`를 유니코드 글자 기준으로 바꿨다(악센트 글자, 프랑스어의 떨어진 `?`·`!`) — 영어 비교 결과는 그대로(기존 테스트 통과). 인프라(CDK) 변경 없음 — WebFn 코드와 프론트만.
+>   모델은 Writing과 같은 `writing-model-id`(Opus 5.5). 상한: 문제 만들기 하루 3번(15문장), 내 문장 등록 하루 20개, 검수는 영어와 합쳐 하루 150회.
+> - **검증**: tsc, 단위테스트 308개(신규 `test/lang.test.ts` + web-handler 7건 + missions 2건), 미리보기(`npm run web:preview`)로 시작 → 틀림 → AI 피드백 → 다시 쓰기 → 대화 문제 → 프랑스어 탭(모바일 폭) 확인.
+>   로컬에서 실제 Opus 5.5 호출 1회씩: 문제 5개 + 문법 설명 17초(자연스러운 A1 문장, 일상 소개 반영), 검수 5~6초(`Je suis developpeur` → correct + 악센트 안내, `Je suis un développeur` → minor "직업 앞 관사 없음"), 모범 문장 5.5초.
+>   **미확인**: 배포된 WebFn에서의 실제 호출(문제 만들기 17초 — WebFn 제한 시간·CloudFront 응답 제한 안인지), 아이폰 Safari의 악센트 버튼·🔊, 다음 날 문법 주제가 넘어가는지.
+> - **중국어를 추가할 때**: `Lang`·`LANGS`·`LANG_SPEC`·`GRAMMAR`(lang.ts), `RULES`(bedrock-lang.ts), `langGoal`·`MissionSettings`(목표 칸), 탭·`ACCENTS`(웹)에 `zh`를 넣는다. 병음 표시·성조 판정 기준은 그때 정할 것.
+
 > 🖍️ **2026-12-15 영작 AI 피드백에 "내 문장에서 틀린 곳" 표시 + 검수 Opus effort high (사용자 요청) — 2026-12-15 Prod 배포 완료(#49·#50).**
 > 사용자 말: "영작 피드백 시에 내 문장과 어느 부분이 잘못되었는지 알려주는 것도 있으면 좋겠다."
 > - 웹 영작 AI 피드백(그대로 안 쓴 답, verdict ≠ correct)에 **내 문장**을 그대로 두고 고칠 단어는 빨간 취소선, 단어가 빠진 자리는 `‸`로 표시한 뒤
@@ -29,7 +47,7 @@
 >   확인한 것: EventBridge 규칙 = 22·11 UTC + `DailyVocabEnrichSchedule` 19:00·`DailyWritingEnrichSchedule` 19:10 UTC(ENABLED), 옛 21:00·12:00 규칙 없음.
 >   Feedback 환경변수에 `VOCAB_FUNCTION_NAME`·`WRITING_FUNCTION_NAME` 없음. VocabFn·WritingFn 빈 payload invoke → 둘 다 `{"enriched":0}`, 오류 없음.
 >   **아직 확인 못 한 것**: 봇에 메시지를 보내면 안내 한 줄이 오는지(사용자 확인), 오늘 21:00·내일 12:00에 아무것도 안 오는지.
->   **임시 export 제거**: `pipeline-stack.ts`의 `exportValue` 4개를 지웠다(Api는 08:40Z 배포부터 import하지 않음 — `HariesseApi` 템플릿에 `HariessePipeline` import 없음 확인). develop PR, Prod 미반영.
+>   **임시 export 제거**: `pipeline-stack.ts`의 `exportValue` 4개를 지웠다(Api는 08:40Z 배포부터 import하지 않음 — `HariesseApi` 템플릿에 `HariessePipeline` import 없음 확인). **2026-12-15 Prod 배포 완료(#52·#53)**: Deploy 성공(14:22~14:25Z), HariessePipeline UPDATE_COMPLETE — 스택 이벤트는 스택 자체뿐(리소스 변경 없음), `HariessePipeline:` export 0개, 스케줄 4개 그대로.
 > - #43(영작 다시 쓰기, 바로 아래 블록)이 Telegram 12:00 출제에 넣은 `🔁` 표시도 출제와 같이 사라진다. 다시 쓰기 간격 반복 자체(웹 영작·`pickQuizEntries` 순서)는 그대로.
 > - ⚠️ **임시 export**: ApiStack이 예전에 VocabFn·WritingFn 이름·ARN을 import했다. 첫 배포에서 export까지 지우면 CloudFormation이 "Export in use"로 Pipeline 업데이트를 막으므로
 >   `pipeline-stack.ts` 끝의 `this.exportValue(...)` 4개로 남겨 두었다(합성 결과 export 이름이 예전과 같은 것 확인). → 배포 후 #52에서 지웠다(아래 배포 기록).

@@ -56,7 +56,7 @@ h1, h2, h3, p { margin: 0; }
 .streak.on { background: var(--flame-soft); border-color: transparent; color: var(--flame); }
 
 .tabbar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--card); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); z-index: 5; }
-.tabbar nav { max-width: 620px; margin: 0 auto; display: grid; grid-template-columns: repeat(5, 1fr); }
+.tabbar nav { max-width: 620px; margin: 0 auto; display: grid; grid-template-columns: repeat(6, 1fr); }
 .tabbar a { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 9px 0 8px; text-decoration: none; color: var(--muted); font-size: 11px; font-weight: 600; }
 .tabbar a span { font-size: 20px; line-height: 1; filter: grayscale(1); opacity: 0.7; }
 .tabbar a.on { color: var(--accent); }
@@ -203,3 +203,10 @@ label.field { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color:
 .login h1 { font-size: 28px; letter-spacing: -0.02em; }
 .toast { position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 12px; font-size: 14px; font-weight: 600; z-index: 20; max-width: calc(100vw - 32px); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* 외국어 쓰기 연습 (프랑스어) */
+.bubble { background: var(--bg); border: 1px solid var(--line); border-radius: 14px 14px 14px 4px; padding: 10px 14px; font-size: 17px; font-weight: 600; justify-self: start; }
+.accents { display: flex; flex-wrap: wrap; gap: 6px; }
+.accents button { border: 1px solid var(--line); background: var(--bg); border-radius: 9px; min-width: 34px; padding: 6px 0; font-size: 16px; color: var(--ink); }
+.speak { border: 0; background: none; font-size: 18px; padding: 0 4px; vertical-align: middle; }
+.lesson { white-space: pre-line; line-height: 1.6; }

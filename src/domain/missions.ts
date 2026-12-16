@@ -5,18 +5,21 @@ import { addDays } from './vocab';
  * 목적: 영어·기술 글·독서를 미루지 않게 하루치 할 일을 작게 정해 주고, 다 하면 연속 기록(🔥)이 이어진다.
  * - vocab  : 오늘 복습할 차례인 표현 (Leitner). 앱·웹·예전 Telegram 카드 버튼으로 답한 것을 같이 센다 (`마지막 복습` = 오늘).
  * - writing: 한국어를 보고 영어로 써 보기. 웹에서 직접 써 본 문장만 센다 (Telegram 출제는 읽기만 해도 되므로 안 센다).
+ * - french : 프랑스어 쓰기 (TOEFL과 별개). 웹에서 써 본 문장만 센다 — 문제는 AI가 그날 만들어 주므로 목표는 설정값 그대로다.
  * - add    : 새 표현·문장 등록 (Telegram·Notion·웹 어디서 넣든 오늘 추가된 것).
  * - tech   : 오늘 다이제스트·레슨에서 읽은 기술 글.
  * - book   : 독서 체크인 (직접 체크).
  * 목표가 0인 미션은 꺼진 것이다. 미션을 늘릴 때는 MissionId와 buildMissions에만 추가하면 된다.
  */
 
-export type MissionId = 'vocab' | 'writing' | 'add' | 'tech' | 'book';
+export type MissionId = 'vocab' | 'writing' | 'french' | 'add' | 'tech' | 'book';
 
 export interface MissionSettings {
   /** 하루 단어 복습 상한 (복습할 게 이보다 적으면 있는 만큼만) */
   vocabGoal: number;
   writingGoal: number;
+  /** 하루 프랑스어 문장 수. 0 = 끔 */
+  frenchGoal: number;
   addGoal: number;
   /** 읽을 기술 글 수. 0 = 끔 */
   techGoal: number;
@@ -30,6 +33,7 @@ export interface MissionSettings {
 export const DEFAULT_SETTINGS: MissionSettings = {
   vocabGoal: 10,
   writingGoal: 5,
+  frenchGoal: 5,
   addGoal: 3,
   techGoal: 1,
   bookEnabled: true,
@@ -54,6 +58,8 @@ export function normalizeSettings(raw: unknown, base: MissionSettings = DEFAULT_
   return {
     vocabGoal: goal(r.vocabGoal, base.vocabGoal),
     writingGoal: goal(r.writingGoal, base.writingGoal),
+    // 이 설정이 생기기 전에 저장된 값에는 없다 — 그때는 기본값
+    frenchGoal: goal(r.frenchGoal, base.frenchGoal ?? DEFAULT_SETTINGS.frenchGoal),
     addGoal: goal(r.addGoal, base.addGoal),
     techGoal: goal(r.techGoal, base.techGoal),
     bookEnabled: typeof r.bookEnabled === 'boolean' ? r.bookEnabled : base.bookEnabled,
@@ -69,6 +75,8 @@ export interface DayRecord {
   writingIds: string[];
   /** 읽음으로 표시한 글 (articleId 또는 lesson:<id>) */
   techIds: string[];
+  /** 웹에서 써 본 외국어 문장 (언어 코드별 — `fr`) */
+  langIds?: Partial<Record<string, string[]>>;
   book?: { done: boolean; memo?: string };
   /** 오늘 AI 검수(`/api/review`)를 부른 횟수 — 하루 상한용 */
   aiReviews?: number;
@@ -129,6 +137,9 @@ export function buildMissions(settings: MissionSettings, day: DayRecord, stats: 
   if (settings.writingGoal > 0) {
     const target = Math.min(settings.writingGoal, stats.writingAvailable);
     add('writing', '✍️', 'Writing 영작', day.writingIds.length, target, target === 0 ? '출제할 문장이 아직 없어요' : '한국어를 보고 영어로 쓰기');
+  }
+  if (settings.frenchGoal > 0) {
+    add('french', '🇫🇷', '프랑스어 쓰기', day.langIds?.fr?.length ?? 0, settings.frenchGoal, '내 일상을 프랑스어로 써 보기');
   }
   if (settings.addGoal > 0) {
     add('add', '➕', '새 표현 등록', stats.addedToday, settings.addGoal, '오늘 만난 단어·문장 적어 두기');

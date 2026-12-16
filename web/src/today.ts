@@ -1,6 +1,7 @@
 import { h, md, weekday, type Child } from './dom';
 import { act, go, rerender, state, toast, upsertVocab, upsertWriting } from './app';
 import { startDailyWriting, startDueReview } from './session';
+import { langPreparing, startLang } from './lang';
 import type { AddOutcome, Mission, TodayPayload } from '../../src/lib/web-types';
 
 /** 오늘 화면 — 미션 목록, 진행률, 연속 기록. */
@@ -91,6 +92,13 @@ function missionAction(m: Mission, t: TodayPayload): Child {
         { class: 'row', style: 'gap:8px;align-items:center' },
         t.retryIds.length > 0 && h('span', { class: 'small muted', title: '지난번에 틀려서 오늘 다시 쓸 문장' }, `🔁 ${t.retryIds.length}`),
         h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, onclick: startDailyWriting }, m.complete ? '더 써 보기' : m.done ? '이어서 쓰기' : '영작 시작')
+      );
+    case 'french':
+      return h(
+        'span',
+        { class: 'row', style: 'gap:8px;align-items:center' },
+        h('button', { class: 'link', onclick: () => go('#/fr') }, '문법·내 문장'),
+        h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, disabled: langPreparing(), onclick: () => void startLang('fr') }, langPreparing() ? '문제 만드는 중…' : m.complete ? '더 써 보기' : m.done ? '이어서 쓰기' : '시작')
       );
     case 'add':
       return addForm();

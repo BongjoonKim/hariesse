@@ -11,6 +11,7 @@ import { buildWebAssets } from '../lib/stacks/web-stack';
 import { kstDate, addDays, applyReview, pickDueEntries, normalizeVocabKey } from '../src/domain/vocab';
 import { applyQuizSent, pickQuizEntries, normalizeWritingKey, sameWritingAnswer, applyWritingResult, isWritingRetryDue } from '../src/domain/writing';
 import { buildMissions, summarize, computeStreak, lastDays, normalizeSettings, emptyDay, DEFAULT_SETTINGS, type DayRecord } from '../src/domain/missions';
+import { FR_GRAMMAR, pickLangEntries, isFreshOrDue, sessionSize, sameLangAnswer, type LangEntry, type LangLesson } from '../src/domain/lang';
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 
 const PORT = Number(process.env.PORT ?? 4173);
@@ -91,6 +92,92 @@ function todayPayload() {
   };
 }
 
+// ---- 프랑스어 쓰기 (미리보기) — 실제로는 Bedrock이 문제를 만들고 답을 본다
+const FR_SAMPLES: [korean: string, answer: string, note: string, context?: string, contextKo?: string][] = [
+  ['나는 개발자예요.', 'Je suis développeur.', '직업 앞에는 관사를 쓰지 않는다. développeur: 개발자'],
+  ['나는 서울에 살아요.', 'J’habite à Séoul.', 'je + 모음 → j’. 도시 앞에는 à'],
+  ['나는 피곤해요.', 'Je suis fatigué.', 'fatigué: 피곤한 (여성이면 fatiguée)'],
+  ['잘 지내요, 고마워요. 당신은요? (존댓말)', 'Ça va bien, merci. Et vous ?', 'Et vous ?: 당신은요?', 'Bonjour ! Ça va ?', '안녕하세요! 잘 지내요?'],
+  ['네, 저는 한국 사람이에요.', 'Oui, je suis coréen.', 'coréen: 한국인 (여성이면 coréenne)', 'Vous êtes coréen ?', '한국 분이세요?'],
+];
+let frSeq = 0;
+let frAbout: string | undefined = '서울에 사는 개발자. 아침엔 커피, 주말엔 여행.';
+let frLesson: LangLesson | undefined;
+let fr: LangEntry[] = [
+  {
+    pageId: id(900), lang: 'fr', origin: 'ai', text: 'J’ai un chat.', korean: '나는 고양이가 한 마리 있어요.', note: 'avoir: j’ai. chat는 남성 명사라 un',
+    quizCount: 1, status: 'active', createdDate: addDays(today, -1), lastQuizzed: addDays(today, -1),
+    box: 1, nextReview: today, missCount: 1, lastAttempted: addDays(today, -1), lastResult: 'wrong',
+  },
+];
+function frGenerate(): void {
+  const topic = FR_GRAMMAR[0];
+  frLesson = {
+    date: today, topicId: topic.id, title: topic.title,
+    explain: '(미리보기) être는 "~이다"예요.\nje suis · tu es · il/elle est · nous sommes · vous êtes · ils/elles sont\n직업을 말할 때는 관사 없이: Je suis étudiant.',
+    examples: [{ text: 'Je suis coréen.', ko: '나는 한국 사람이에요.' }, { text: 'Elle est médecin.', ko: '그녀는 의사예요.' }],
+  };
+  for (const [korean, text, note, context, contextKo] of FR_SAMPLES) {
+    fr.push({ pageId: id(1000 + frSeq++), lang: 'fr', origin: 'ai', text, korean: frSeq > 5 ? `${korean} (${frSeq})` : korean, note, context, contextKo, grammar: topic.id, source: topic.title, quizCount: 0, status: 'active', createdDate: today });
+  }
+}
+function frPayload() {
+  const attempted = new Set(day().langIds?.fr ?? []);
+  const queue = pickLangEntries(fr, today).filter((e) => !attempted.has(e.pageId));
+  return {
+    lang: 'fr', entries: fr, quizIds: queue.map((e) => e.pageId), retryIds: queue.filter((e) => isWritingRetryDue(e, today)).map((e) => e.pageId),
+    doneToday: attempted.size, goal: settings.frenchGoal, lesson: frLesson, about: frAbout, canGenerate: true,
+  };
+}
+function frRoute(action: string, body: Record<string, any>): [number, unknown] {
+  const e = fr.find((x) => x.pageId === body.pageId);
+  switch (action) {
+    case '': return [200, frPayload()];
+    case 'prepare': {
+      const attempted = new Set(day().langIds?.fr ?? []);
+      const size = sessionSize(settings.frenchGoal || 5, attempted.size);
+      if (fr.filter((x) => !attempted.has(x.pageId) && isFreshOrDue(x, today)).length < size) frGenerate();
+      return [200, { lang: frPayload(), size }];
+    }
+    case 'attempt': {
+      if (!e) return [404, { error: '없는 문장이에요' }];
+      const answer = String(body.answer ?? '');
+      const match = sameLangAnswer(answer, e.text);
+      if (e.lastQuizzed !== today) Object.assign(e, applyQuizSent(e, today));
+      if (match || !answer.trim()) Object.assign(e, applyWritingResult(e, match, today) ?? {});
+      const d = day();
+      const ids = d.langIds?.fr ?? [];
+      if (!ids.includes(e.pageId)) days.set(today, { ...d, langIds: { ...d.langIds, fr: [...ids, e.pageId] } });
+      return [200, { entry: e, match, lang: frPayload(), today: todayPayload() }];
+    }
+    case 'review': {
+      if (!e) return [404, { error: '없는 문장이에요' }];
+      // 가짜 판정: 모범 문장의 첫 단어로 시작하면 correct, 아니면 minor
+      const answer = String(body.answer ?? '').trim();
+      const first = (x: string) => x.split(/\s+/)[0] ?? '';
+      const verdict = sameLangAnswer(first(answer), first(e.text)) ? 'correct' : 'minor';
+      Object.assign(e, applyWritingResult(e, verdict === 'correct', today) ?? {});
+      return [200, {
+        entry: e,
+        review: verdict === 'correct' ? { verdict, corrected: answer, korean: e.korean, fixes: [] } : {
+          verdict, corrected: e.text, korean: e.korean,
+          fixes: [{ from: first(answer), to: first(e.text), why: '(미리보기) je 뒤 모음은 j’로 줄인다' }],
+          comment: '(미리보기) 명사의 성에 맞는 관사 고르기',
+        },
+        remaining: 149,
+      }];
+    }
+    case 'add': {
+      const entry: LangEntry = { pageId: id(2000 + frSeq++), lang: 'fr', origin: 'mine', text: 'Je bois un café le matin.', korean: String(body.korean).trim(), note: '(미리보기) le matin: 아침에', source: '내 문장', quizCount: 0, status: 'active', createdDate: today };
+      fr.push(entry);
+      return [200, { entry, repeated: false, lang: frPayload() }];
+    }
+    case 'profile': frAbout = String(body.about ?? '').trim() || undefined; return [200, { lang: frPayload() }];
+    case 'update': fr = fr.filter((x) => x.pageId !== body.pageId); return [200, { lang: frPayload() }];
+    default: return [404, { error: '없는 주소예요' }];
+  }
+}
+
 const TECH = {
   lesson: { id: `lesson:k8s-03:${today}`, title: 'Deployment와 롤링 업데이트', track: '☸️ Kubernetes', sentDate: today, refs: ['https://kubernetes.io/docs/concepts/workloads/controllers/deployment/'] },
   articles: [
@@ -104,6 +191,7 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
   if (url === '/api/login') return body.password === 'preview' ? [200, { ok: true }, 'hs=preview; Path=/; HttpOnly'] : [401, { error: '비밀번호가 달라요 (미리보기: preview)' }];
   if (url === '/api/logout') return [200, { ok: true }, 'hs=; Path=/; Max-Age=0'];
   if (!authed) return [401, { error: '로그인이 필요해요' }];
+  if (url.startsWith('/api/lang/fr')) return frRoute(url.slice('/api/lang/fr'.length).replace(/^\//, ''), body);
   const v = () => vocab.find((e) => e.pageId === body.pageId)!;
   const w = () => writing.find((e) => e.pageId === body.pageId)!;
   switch (`${method} ${url}`) {
