@@ -29,7 +29,7 @@
 >   확인한 것: EventBridge 규칙 = 22·11 UTC + `DailyVocabEnrichSchedule` 19:00·`DailyWritingEnrichSchedule` 19:10 UTC(ENABLED), 옛 21:00·12:00 규칙 없음.
 >   Feedback 환경변수에 `VOCAB_FUNCTION_NAME`·`WRITING_FUNCTION_NAME` 없음. VocabFn·WritingFn 빈 payload invoke → 둘 다 `{"enriched":0}`, 오류 없음.
 >   **아직 확인 못 한 것**: 봇에 메시지를 보내면 안내 한 줄이 오는지(사용자 확인), 오늘 21:00·내일 12:00에 아무것도 안 오는지.
->   **임시 export 제거**: `pipeline-stack.ts`의 `exportValue` 4개를 지웠다(Api는 08:40Z 배포부터 import하지 않음 — `HariesseApi` 템플릿에 `HariessePipeline` import 없음 확인). develop PR, Prod 미반영.
+>   **임시 export 제거**: `pipeline-stack.ts`의 `exportValue` 4개를 지웠다(Api는 08:40Z 배포부터 import하지 않음 — `HariesseApi` 템플릿에 `HariessePipeline` import 없음 확인). **2026-12-15 Prod 배포 완료(#52·#53)**: Deploy 성공(14:22~14:25Z), HariessePipeline UPDATE_COMPLETE — 스택 이벤트는 스택 자체뿐(리소스 변경 없음), `HariessePipeline:` export 0개, 스케줄 4개 그대로.
 > - #43(영작 다시 쓰기, 바로 아래 블록)이 Telegram 12:00 출제에 넣은 `🔁` 표시도 출제와 같이 사라진다. 다시 쓰기 간격 반복 자체(웹 영작·`pickQuizEntries` 순서)는 그대로.
 > - ⚠️ **임시 export**: ApiStack이 예전에 VocabFn·WritingFn 이름·ARN을 import했다. 첫 배포에서 export까지 지우면 CloudFormation이 "Export in use"로 Pipeline 업데이트를 막으므로
 >   `pipeline-stack.ts` 끝의 `this.exportValue(...)` 4개로 남겨 두었다(합성 결과 export 이름이 예전과 같은 것 확인). → 배포 후 #52에서 지웠다(아래 배포 기록).
