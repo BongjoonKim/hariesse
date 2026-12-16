@@ -1,4 +1,4 @@
-import { h, md, type Child } from './dom';
+import { enterSubmits, h, md, type Child } from './dom';
 import { act, api, rerender, state, toast } from './app';
 import { startWriting } from './session';
 import { LANG_SPEC } from '../../src/domain/lang';
@@ -123,7 +123,9 @@ function addCard(lang: Lang, name: string): HTMLElement {
       placeholder: `오늘 하고 싶었던 말을 한국어로 (예: 나는 아침에 커피를 마셔요)`,
       'aria-label': '하고 싶은 말',
       value: ui.addText,
+      enterkeyhint: 'send',
       oninput: (e: Event) => (ui.addText = (e.target as HTMLTextAreaElement).value),
+      onkeydown: enterSubmits(() => void submit()),
     }),
     h(
       'div',
