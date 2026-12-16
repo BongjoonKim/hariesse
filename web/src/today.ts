@@ -1,4 +1,4 @@
-import { h, md, weekday, type Child } from './dom';
+import { enterSubmits, h, md, weekday, type Child } from './dom';
 import { act, go, rerender, state, toast, upsertVocab, upsertWriting } from './app';
 import { startDailyWriting, startDueReview } from './session';
 import { langPreparing, startLang } from './lang';
@@ -166,6 +166,8 @@ export function addForm(fixedTarget?: 'vocab' | 'writing'): HTMLElement {
       if (res.outcomes.every((o) => o.ok)) toast('저장했어요');
     }
     rerender();
+    // 다시 그리면 포커스가 사라진다 — 이어서 바로 다음 표현을 적을 수 있게
+    document.getElementById('add-text')?.focus();
   };
   return h(
     'div',
@@ -191,11 +193,14 @@ export function addForm(fixedTarget?: 'vocab' | 'writing'): HTMLElement {
     h('textarea', {
       id: 'add-text',
       lang: 'en',
-      rows: 2,
+      rows: 3, // 안내문이 3줄이다 — 2줄이면 잘려서 스크롤이 생긴다
       spellcheck: false,
-      placeholder: target === 'vocab' ? '한 줄에 하나씩 (최대 5줄)\n예: ubiquitous\n예: take into account :: 고려하다' : '교재 연습하며 쓴 영어 문장을 한 줄에 하나씩 (최대 5줄)',
+      placeholder: target === 'vocab' ? '한 줄에 하나씩 (최대 5줄 · Shift+Enter로 줄바꿈)\n예: ubiquitous\n예: take into account :: 고려하다' : '교재 연습하며 쓴 영어 문장을 한 줄에 하나씩 (최대 5줄 · Shift+Enter로 줄바꿈)',
       value: ui.addText,
+      enterkeyhint: 'send',
       oninput: (e: Event) => (ui.addText = (e.target as HTMLTextAreaElement).value),
+      // Enter = 등록, 여러 줄은 Shift+Enter
+      onkeydown: enterSubmits(() => void submit()),
     }),
     h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, ui.adding ? '뜻을 채우는 중… (줄마다 몇 초)' : '뜻·예문은 자동으로 채워져요'), h('button', { class: 'btn sm', disabled: ui.adding, onclick: () => void submit() }, ui.adding ? '저장 중…' : '등록')),
     ui.outcomes.length > 0 && h('div', { class: 'outcomes' }, ui.outcomes.map(outcomeRow))
