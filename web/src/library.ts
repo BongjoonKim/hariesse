@@ -1,5 +1,5 @@
 import { h, md, mount, type Child } from './dom';
-import { act, removeVocab, rerender, state, toast, upsertVocab, upsertWriting } from './app';
+import { act, go, removeVocab, rerender, state, toast, upsertVocab, upsertWriting } from './app';
 import { startReview, startWriting, vocabAnswer } from './session';
 import { addForm } from './today';
 import type { TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
@@ -18,7 +18,7 @@ const VOCAB_FILTERS: [VocabFilter, string][] = [
   ['sentence', '문장'],
 ];
 
-const ui = {
+export const ui = {
   q: '',
   filter: 'all' as VocabFilter,
   hide: false,
@@ -137,7 +137,16 @@ export function vocabView(): Child {
   ];
 }
 
-function toggleAdd(): HTMLElement {
+/** 문장 탭 안의 갈래 — Writing(써 보기) / 듣기 */
+export function sentenceSeg(current: '#/writing' | '#/listen'): HTMLElement {
+  return h(
+    'div',
+    { class: 'seg', role: 'tablist', style: 'margin-bottom:12px' },
+    ([['#/writing', '✍️ Writing'], ['#/listen', '🎧 듣기']] as const).map(([hash, label]) => h('button', { class: current === hash ? 'on' : '', onclick: () => go(hash) }, label))
+  );
+}
+
+export function toggleAdd(): HTMLElement {
   return h(
     'button',
     {
@@ -182,13 +191,13 @@ function closeSheet(): void {
   rerender();
 }
 
-function sheet(...children: Child[]): HTMLElement {
+export function sheet(onClose: () => void, ...children: Child[]): HTMLElement {
   return h(
     'div',
     {
       class: 'sheet-back',
       onclick: (e: Event) => {
-        if (e.target === e.currentTarget) closeSheet();
+        if (e.target === e.currentTarget) onClose();
       },
     },
     h('div', { class: 'sheet', role: 'dialog', 'aria-modal': 'true' }, children)
@@ -228,6 +237,7 @@ function vocabSheet(pageId: string): Child {
       field('메모', 'note', e.note, 3)
     );
     return sheet(
+      closeSheet,
       h('h2', null, '고치기'),
       form,
       h(
@@ -249,6 +259,7 @@ function vocabSheet(pageId: string): Child {
     rerender();
   };
   return sheet(
+    closeSheet,
     h('div', { class: 'row' }, h('h2', { class: 'grow', lang: 'en' }, e.text), h('button', { class: 'x', 'aria-label': '닫기', onclick: closeSheet }, '✕')),
     h('div', { class: 'small muted' }, [e.pos, e.pronunciation].filter(Boolean).join(' · '), ' ', boxDots(e), ` 박스 ${e.box}`, e.missCount > 0 && ` · 헷갈림 ${e.missCount}`, e.nextReview && ` · 다음 복습 ${md(e.nextReview)}`),
     vocabAnswer(e),
@@ -310,6 +321,7 @@ export function writingView(): Child {
   };
   return [
     h('div', { class: 'topbar' }, h('h1', null, 'Writing 문장'), toggleAdd()),
+    sentenceSeg('#/writing'),
     ui.showAdd && h('div', { class: 'card', style: 'margin-bottom:12px' }, addForm('writing')),
     h('input', {
       type: 'search',
@@ -391,6 +403,7 @@ function writingSheet(pageId: string): Child {
   };
   const form = h('div', { class: 'stack' }, field('영어 문장', 'text', e.text, 3), field('한국어 (문제)', 'korean', e.korean, 2), field('메모', 'note', e.note, 3), field('출처', 'source', e.source));
   return sheet(
+    closeSheet,
     h('div', { class: 'row' }, h('h2', { class: 'grow', style: 'font-size:18px' }, '문장 고치기'), h('button', { class: 'x', 'aria-label': '닫기', onclick: closeSheet }, '✕')),
     h(
       'div',
