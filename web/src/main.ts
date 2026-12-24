@@ -15,6 +15,7 @@ const TABS: [hash: string, icon: string, label: string][] = [
   ['#/vocab', '🧠', '단어장'],
   ['#/writing', '✍️', '문장'],
   ['#/fr', '🇫🇷', '프랑스어'],
+  ['#/zh', '🇨🇳', '중국어'],
   ['#/read', '📰', '읽기'],
   ['#/me', '📈', '기록'],
 ];
@@ -30,6 +31,7 @@ function view(route: string): Child {
     case '#/writing': return writingView();
     case '#/listen': return listeningView();
     case '#/fr': return langView('fr');
+    case '#/zh': return langView('zh');
     case '#/read': return readView();
     case '#/me': return meView();
     case '#/session': return sessionView();

@@ -100,12 +100,15 @@ function missionAction(m: Mission, t: TodayPayload): Child {
         h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, onclick: startDailyWriting }, m.complete ? '더 써 보기' : m.done ? '이어서 쓰기' : '영작 시작')
       );
     case 'french':
+    case 'chinese': {
+      const lang = m.id === 'french' ? 'fr' : 'zh';
       return h(
         'span',
         { class: 'row', style: 'gap:8px;align-items:center' },
-        h('button', { class: 'link', onclick: () => go('#/fr') }, '문법·내 문장'),
-        h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, disabled: langPreparing(), onclick: () => void startLang('fr') }, langPreparing() ? '문제 만드는 중…' : m.complete ? '더 써 보기' : m.done ? '이어서 쓰기' : '시작')
+        h('button', { class: 'link', onclick: () => go(`#/${lang}`) }, '문법·내 문장'),
+        h('button', { class: `btn sm${m.complete ? ' ghost' : ''}`, disabled: langPreparing(lang), onclick: () => void startLang(lang) }, langPreparing(lang) ? '문제 만드는 중…' : m.complete ? '더 써 보기' : m.done ? '이어서 쓰기' : '시작')
       );
+    }
     case 'add':
       return addForm();
     case 'tech':

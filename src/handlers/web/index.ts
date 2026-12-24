@@ -80,7 +80,7 @@ import {
   isFreshOrDue,
   sessionSize,
   needsLangBatch,
-  sameLangAnswer,
+  matchesLangEntry,
   koreanKey,
   hasHangul,
   type Lang,
@@ -521,6 +521,8 @@ function langGoal(settings: MissionSettings, lang: Lang): number {
   switch (lang) {
     case 'fr':
       return settings.frenchGoal;
+    case 'zh':
+      return settings.chineseGoal;
   }
 }
 
@@ -622,7 +624,18 @@ async function generateLang(cfg: AppConfig, table: string, lang: Lang, entries: 
     await createLang(
       table,
       lang,
-      { text: item.answer, korean: item.korean, note: item.note, context: item.context, contextKo: item.contextKo, grammar: topic.id, origin: 'ai', source: topic.title },
+      {
+        text: item.answer,
+        korean: item.korean,
+        note: item.note,
+        context: item.context,
+        contextKo: item.contextKo,
+        reading: item.reading,
+        contextReading: item.contextReading,
+        grammar: topic.id,
+        origin: 'ai',
+        source: topic.title,
+      },
       date
     );
   }
@@ -649,12 +662,12 @@ async function getLangEntry(table: string, lang: Lang, body: Body): Promise<Lang
   return entry;
 }
 
-/** 쓰기 1회 — Writing 영작(`attemptWriting`)과 같은 규칙. 모범 문장과 같으면(악센트·문장부호 차이 포함) 맞음, 빈 답은 틀림. */
+/** 쓰기 1회 — Writing 영작(`attemptWriting`)과 같은 규칙. 모범 문장과 같으면(악센트·문장부호 차이, 중국어는 병음으로 쓴 것 포함) 맞음, 빈 답은 틀림. */
 async function attemptLang(cfg: AppConfig, table: string, lang: Lang, body: Body) {
   const entry = await getLangEntry(table, lang, body);
   const answer = typeof body.answer === 'string' ? body.answer : '';
   const date = kstDate();
-  const match = sameLangAnswer(answer, entry.text);
+  const match = matchesLangEntry(answer, entry);
   const sent = entry.lastQuizzed === date ? {} : applyQuizSent(entry, date);
   const result = match || answer.trim() === '' ? applyWritingResult(entry, match, date) : undefined;
   const fields = { ...sent, ...result };
@@ -684,6 +697,7 @@ async function reviewLang(cfg: AppConfig, table: string, lang: Lang, body: Body)
     answer,
     korean: entry.korean,
     reference: entry.text,
+    referenceReading: entry.reading,
     context: entry.context,
   });
   const day = await getDay(table, date);
@@ -707,7 +721,7 @@ async function addLang(cfg: AppConfig, table: string, lang: Lang, body: Body) {
     throw new HttpError(429, `하루에 ${LANG_ADD_DAILY_CAP}문장까지 등록할 수 있어요`);
   }
   const made = await composeLangSentence(cfg.writingModelId, cfg.bedrockRegion, lang, korean);
-  const entry = await createLang(table, lang, { text: made.answer, korean, note: made.note, origin: 'mine', source: '내 문장' }, date);
+  const entry = await createLang(table, lang, { text: made.answer, korean, note: made.note, reading: made.reading, origin: 'mine', source: '내 문장' }, date);
   return { entry, repeated: false, lang: await langPayload(table, lang) };
 }
 
