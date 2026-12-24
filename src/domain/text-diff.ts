@@ -21,9 +21,26 @@ export interface DiffOp {
 const loose = (w: string) => w.toLowerCase().replace(/[‘’`]/g, "'").replace(/[^\p{L}\p{N}']/gu, '');
 const strict = (w: string) => w.replace(/[\s-]/g, '');
 
-/** 공백으로 나눈다. 문장부호만 있는 토막(프랑스어의 ` ?`, ` !`, ` :`)은 앞 단어에 붙인다 — 혼자 두면 '틀린 단어'로 표시된다. */
+const HAN = /\p{Script=Han}/u;
+
+/** 토막 사이에 넣을 글자: 한자로 쓴 글(중국어)은 띄어 쓰지 않으므로 붙여서 보여 준다. */
+export function diffJoiner(s: string): '' | ' ' {
+  return HAN.test(s) ? '' : ' ';
+}
+
+/**
+ * 공백으로 나눈다. 문장부호만 있는 토막(프랑스어의 ` ?`, ` !`, ` :`)은 앞 단어에 붙인다 — 혼자 두면 '틀린 단어'로 표시된다.
+ * 한자가 있는 글(중국어)은 띄어쓰기가 없어 한 글자씩 나눈다 — 문장부호는 앞 글자에 붙인다.
+ */
 function tokens(s: string): string[] {
   const out: string[] = [];
+  if (HAN.test(s)) {
+    for (const ch of s.replace(/\s+/g, '')) {
+      if (out.length > 0 && !/[\p{L}\p{N}]/u.test(ch)) out[out.length - 1] += ch;
+      else out.push(ch);
+    }
+    return out;
+  }
   for (const t of s.trim().split(/\s+/).filter(Boolean)) {
     if (out.length > 0 && !/[\p{L}\p{N}]/u.test(t)) out[out.length - 1] += ` ${t}`;
     else out.push(t);

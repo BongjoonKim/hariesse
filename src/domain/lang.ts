@@ -2,7 +2,7 @@ import { pickQuizEntries } from './writing';
 import type { WritingEntry } from '../lib/types';
 
 /**
- * 외국어 쓰기 연습 (프랑스어 — 2026-12-15, 중국어는 같은 틀로 나중에) 도메인 로직. 순수함수, 테스트 대상.
+ * 외국어 쓰기 연습 (프랑스어 — 2026-12-15, 중국어 — 2026-12-24) 도메인 로직. 순수함수, 테스트 대상.
  *
  * TOEFL과는 별개다. 목적(사용자 말): 듀오링고만으로는 직접 쓰거나 말하지 않아 실력이 늘지 않는다 —
  * **내 일상과 관련된 문장을 직접 써 보고 AI가 봐 주는** 연습. 쉬운 문법·쓰기 위주, 짧은 대화 포함.
@@ -14,9 +14,9 @@ import type { WritingEntry } from '../lib/types';
  * - 저장: 학습 테이블 `LANG#<lang>` 파티션(문장), `META / lang-<lang>`(문법 진도·오늘의 문법·일상 소개).
  */
 
-export type Lang = 'fr';
+export type Lang = 'fr' | 'zh';
 
-export const LANGS: readonly Lang[] = ['fr'];
+export const LANGS: readonly Lang[] = ['fr', 'zh'];
 
 export function isLang(v: unknown): v is Lang {
   return typeof v === 'string' && (LANGS as readonly string[]).includes(v);
@@ -28,10 +28,15 @@ export interface LangSpec {
   name: string;
   /** 브라우저 음성·입력 언어 태그 */
   locale: string;
+  /** 미션·탭 아이콘 */
+  flag: string;
+  /** 모범 문장에 붙이는 읽는 법의 이름 (중국어 = 병음). 없으면 읽는 법을 따로 두지 않는 언어 */
+  reading?: string;
 }
 
 export const LANG_SPEC: Record<Lang, LangSpec> = {
-  fr: { code: 'fr', name: '프랑스어', locale: 'fr-FR' },
+  fr: { code: 'fr', name: '프랑스어', locale: 'fr-FR', flag: '🇫🇷' },
+  zh: { code: 'zh', name: '중국어', locale: 'zh-CN', flag: '🇨🇳', reading: '병음' },
 };
 
 /** 학습 테이블 파티션 키 */
@@ -46,6 +51,9 @@ export interface LangEntry extends WritingEntry {
   /** 대화 문제: 상대가 먼저 한 말(목표 언어)과 그 뜻 */
   context?: string;
   contextKo?: string;
+  /** 모범 문장(`text`)과 상대의 말(`context`)을 읽는 법 — 중국어의 병음. 읽는 법이 없는 언어는 비운다 */
+  reading?: string;
+  contextReading?: string;
   /** 문법 주제 id (GrammarTopic.id) */
   grammar?: string;
 }
@@ -92,7 +100,41 @@ export const FR_GRAMMAR: GrammarTopic[] = [
   { id: 'fr-30', title: '문장 잇기', focus: 'parce que, mais, et, donc, quand, si + 현재' },
 ];
 
-export const GRAMMAR: Record<Lang, GrammarTopic[]> = { fr: FR_GRAMMAR };
+/** 중국어 입문(HSK 1~2) 문법 순서 — 간체자 기준. 프랑스어와 같은 방식으로 하루에 하나씩 돈다. */
+export const ZH_GRAMMAR: GrammarTopic[] = [
+  { id: 'zh-01', title: '是 — 나는 ~이다', focus: '我是…, 他是…, 부정 不是. 是는 명사를 이을 때만 쓴다' },
+  { id: 'zh-02', title: '인칭대명사와 的', focus: '我/你/他/她/我们, 소유의 的(我的手机), 가족·친구 앞에서는 的 생략(我妈妈)' },
+  { id: 'zh-03', title: '吗 의문문과 不', focus: '문장 끝 吗로 묻기, 동사·형용사 앞 不로 부정, 짧은 대답(是 / 不是)' },
+  { id: 'zh-04', title: '형용사 술어문 很', focus: '我很忙, 今天很冷 — 형용사 앞에 是를 쓰지 않고 很을 둔다. 부정은 不 + 형용사' },
+  { id: 'zh-05', title: '有 / 没有 — 있다·없다', focus: '我有…, 我没有… (不有는 틀림), 你有…吗?' },
+  { id: 'zh-06', title: '这 / 那 과 양사 个', focus: '这是…, 那是…, 这个 / 那个 + 명사, 哪个' },
+  { id: 'zh-07', title: '숫자와 양사', focus: '一个人, 两杯咖啡, 三本书 — 숫자 + 양사 + 명사, 二과 两의 구분, 자주 쓰는 양사 个·杯·本·只' },
+  { id: 'zh-08', title: '의문사 什么 / 谁 / 哪儿', focus: '의문사는 답이 들어갈 자리에 그대로 둔다(你吃什么?), 吗를 같이 쓰지 않는다' },
+  { id: 'zh-09', title: '在 — ~에 있다 · ~에서', focus: '我在家(있다), 我在公司工作(~에서 + 동사) — 장소는 동사 앞' },
+  { id: 'zh-10', title: '기본 어순 주어 + 동사 + 목적어', focus: '我喝咖啡, 我喜欢看电影 — 喜欢/吃/喝/看/买/学 + 목적어' },
+  { id: 'zh-11', title: '시간 표현의 자리', focus: '今天, 明天, 早上, 晚上, 八点 — 시간은 주어 뒤·동사 앞(我明天去…), 문장 끝에 두지 않는다' },
+  { id: 'zh-12', title: '날짜 · 요일 · 나이', focus: '今天星期一, 现在三点, 我三十岁 — 是 없이 말하는 명사 술어문, 几月几号' },
+  { id: 'zh-13', title: '想 / 要 — ~하고 싶다', focus: '我想喝…, 我要一杯… (주문), 부정은 不想' },
+  { id: 'zh-14', title: '会 / 能 / 可以', focus: '会(배워서 할 줄 안다), 能(할 수 있다), 可以(해도 된다) + 동사' },
+  { id: 'zh-15', title: '去 / 来 + 장소', focus: '我去公司, 我去超市买东西(가서 ~하다), 你来我家吧' },
+  { id: 'zh-16', title: '了 ① 끝난 일', focus: '동사 + 了로 끝난 일 말하기: 我吃了, 我买了一本书, 문장 끝 了(我吃饭了)' },
+  { id: 'zh-17', title: '没(有) + 동사 — 안 했다', focus: '과거의 부정은 没: 我没吃早饭, 没 뒤에는 了를 쓰지 않는다. 不(안 한다)와 구분' },
+  { id: 'zh-18', title: '정반의문문과 还是', focus: '你忙不忙? 你去不去? 有没有? / A 还是 B? (둘 중 고르기)' },
+  { id: 'zh-19', title: '也 / 都', focus: '也(~도), 都(모두)는 주어 뒤·동사 앞: 我也喜欢, 我们都是韩国人, 也都 순서' },
+  { id: 'zh-20', title: '정도 말하기 太…了 / 非常 / 真', focus: '太贵了, 非常好吃, 真漂亮, 有点儿累, 不太忙' },
+  { id: 'zh-21', title: '在 + 동사 — ~하는 중', focus: '我在看电视, 他正在工作, 你在做什么?' },
+  { id: 'zh-22', title: '过 — ~해 본 적 있다', focus: '我去过中国, 我没吃过… , 你看过…吗?' },
+  { id: 'zh-23', title: '比 비교', focus: 'A 比 B + 형용사(今天比昨天冷), 比 문장에는 很을 쓰지 않는다, A 没有 B + 형용사' },
+  { id: 'zh-24', title: '跟 / 给 / 和', focus: '我跟朋友吃饭(~와 함께), 我给妈妈打电话(~에게), 和로 명사 잇기 — 전치사구는 동사 앞' },
+  { id: 'zh-25', title: '위치 말하기', focus: '里 / 上 / 下 / 前面 / 后面 / 旁边: 手机在桌子上, 公司旁边有咖啡店' },
+  { id: 'zh-26', title: '앞으로의 일 要 / 会 / 快…了', focus: '我明天要上班, 明天会下雨, 快到了 / 要下雨了(곧 ~한다)' },
+  { id: 'zh-27', title: '부탁 · 제안 · 금지', focus: '请 + 동사(请坐), 문장 끝 吧(我们走吧), 别 + 동사(别担心), 可以…吗?' },
+  { id: 'zh-28', title: '得 — 얼마나 잘하는지', focus: '동사 + 得 + 형용사: 他说得很好, 我做得不好, 你汉语说得很好' },
+  { id: 'zh-29', title: '의문사 几 / 多少 / 怎么 / 为什么', focus: '几个?, 多少钱?, 怎么去?, 为什么?, 怎么样?' },
+  { id: 'zh-30', title: '문장 잇기', focus: '因为…所以…, 但是, 然后, 如果…就… , …的时候' },
+];
+
+export const GRAMMAR: Record<Lang, GrammarTopic[]> = { fr: FR_GRAMMAR, zh: ZH_GRAMMAR };
 
 export interface LangLesson {
   /** 이 문법을 받은 날 (KST) */
@@ -101,7 +143,8 @@ export interface LangLesson {
   title: string;
   /** 한국어 설명 */
   explain: string;
-  examples: { text: string; ko: string }[];
+  /** `reading` = 읽는 법 (중국어의 병음) */
+  examples: { text: string; ko: string; reading?: string }[];
 }
 
 /** META / lang-<lang> */
@@ -182,6 +225,26 @@ function langKey(s: string): string {
 export function sameLangAnswer(answer: string, model: string): boolean {
   const a = langKey(answer);
   return a !== '' && a === langKey(model);
+}
+
+/** 병음 비교용 키: 성조 표시(ā á ǎ à)와 띄어쓰기·아포스트로피를 버리고, ü는 u로(자판에서 v로 치는 것도). */
+function pinyinKey(s: string): string {
+  return langKey(s).replace(/'/g, '').replace(/v/g, 'u');
+}
+
+/**
+ * 답을 한자 대신 병음으로 썼는데 모범 문장의 병음과 같은지 (중국어). 성조 표시는 없어도 된다 —
+ * 프랑스어의 악센트처럼 자판 문제일 때가 많다. 한자가 섞인 답은 여기서 보지 않는다(`sameLangAnswer`가 본다).
+ */
+export function sameReading(answer: string, reading: string | undefined): boolean {
+  if (!reading || /\p{Script=Han}/u.test(answer)) return false;
+  const a = pinyinKey(answer);
+  return a !== '' && a === pinyinKey(reading);
+}
+
+/** 문제의 답으로 맞는지: 모범 문장과 같거나(`sameLangAnswer`), 읽는 법(병음)으로 그대로 썼거나. */
+export function matchesLangEntry(answer: string, entry: { text: string; reading?: string }): boolean {
+  return sameLangAnswer(answer, entry.text) || sameReading(answer, entry.reading);
 }
 
 /** 같은 문제(한국어)가 이미 있는지 볼 때 쓰는 키 */

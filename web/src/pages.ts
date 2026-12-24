@@ -162,7 +162,7 @@ function settingsCard(t: TodayPayload): HTMLElement {
   const form = h(
     'div',
     { class: 'stack' },
-    h('div', { class: 'form2' }, num('단어 복습 (최대)', 'vocabGoal', s.vocabGoal), num('Writing 영작', 'writingGoal', s.writingGoal), num('프랑스어 쓰기', 'frenchGoal', s.frenchGoal), num('새 표현 등록', 'addGoal', s.addGoal), num('기술 글 읽기', 'techGoal', s.techGoal)),
+    h('div', { class: 'form2' }, num('단어 복습 (최대)', 'vocabGoal', s.vocabGoal), num('Writing 영작', 'writingGoal', s.writingGoal), num('프랑스어 쓰기', 'frenchGoal', s.frenchGoal), num('중국어 쓰기', 'chineseGoal', s.chineseGoal), num('새 표현 등록', 'addGoal', s.addGoal), num('기술 글 읽기', 'techGoal', s.techGoal)),
     h(
       'div',
       { class: 'form2' },

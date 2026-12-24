@@ -154,6 +154,9 @@ export interface SentenceReview {
   betterWhy?: string;
   /** 다음에 기억할 요점 한 줄 (없을 수 있다) */
   comment?: string;
+  /** corrected·better를 읽는 법 — 외국어 쓰기 중 읽는 법이 따로 있는 언어만 (중국어의 병음) */
+  reading?: string;
+  betterReading?: string;
 }
 
 /** Notion "TOEFL Writing" DB 한 행. 사용자가 공부하며 쓴 영어 문장 — Notion이 원본 저장소다. */
