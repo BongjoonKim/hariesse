@@ -14,12 +14,14 @@ import { normalizeVocabKey } from '../domain/vocab';
 import { emptyDay, type DayRecord, type MissionSettings } from '../domain/missions';
 import type { LoginState } from '../domain/web-auth';
 import { langPartition, type Lang, type LangEntry, type LangState } from '../domain/lang';
+import type { ListeningEntry } from '../domain/listening';
 import type { Article, Category, VocabEntry, WritingEntry } from './types';
 
 /**
  * 학습 테이블 (pk, sk) — 단어장·Writing 문장의 **원본 저장소** (2026-12-14 결정. 그 전엔 Notion이 원본이고 여기는 사본이었다).
  *   VOCAB   / <id>          표현·문장 한 건
  *   WRITING / <id>          Writing 문장 한 건
+ *   LISTENING / <id>        듣기 문장 한 건 (글만 — 소리는 기기가 읽는다. src/domain/listening.ts)
  *   LANG#fr / <id>          외국어 쓰기 연습 문제 한 건 (프랑스어 — src/domain/lang.ts)
  *   TRASH   / <KIND>#<id>   삭제한 행 (되살릴 수 있게 옮겨 둔다)
  *   DAY     / <YYYY-MM-DD>  하루치 미션 기록 (KST)
@@ -61,7 +63,7 @@ async function queryPartition<T>(table: string, pk: string, fromSk?: string): Pr
 
 // ---- 단어장 · Writing (원본) ----
 
-export type EntryKind = 'VOCAB' | 'WRITING' | `LANG#${Lang}`;
+export type EntryKind = 'VOCAB' | 'WRITING' | 'LISTENING' | `LANG#${Lang}`;
 export type VocabFields = Partial<Omit<VocabEntry, 'pageId' | 'createdDate'>>;
 export type WritingFields = Partial<Omit<WritingEntry, 'pageId' | 'createdDate'>>;
 
@@ -77,7 +79,7 @@ export async function getEntry<T>(table: string, kind: EntryKind, id: string): P
 }
 
 /** 새 행 저장. 같은 id가 이미 있으면 실패한다 (덮어쓰지 않는다). */
-export async function createEntry<T extends VocabEntry | WritingEntry>(table: string, kind: EntryKind, entry: T): Promise<T> {
+export async function createEntry<T extends VocabEntry | WritingEntry | ListeningEntry>(table: string, kind: EntryKind, entry: T): Promise<T> {
   await doc.send(
     new PutCommand({ TableName: table, Item: { ...entry, pk: kind, sk: entry.pageId }, ConditionExpression: 'attribute_not_exists(pk)' })
   );
@@ -115,7 +117,7 @@ export function buildUpdateExpression(fields: Record<string, unknown>):
  * 준 칸만 고친다 (값이 undefined인 키는 그 칸을 지운다). 다른 칸은 건드리지 않으므로
  * Telegram 버튼과 웹·앱이 같은 행을 거의 동시에 고쳐도 서로의 칸을 덮지 않는다. 없는 행이면 undefined.
  */
-export async function updateEntry<T extends VocabEntry | WritingEntry>(
+export async function updateEntry<T extends VocabEntry | WritingEntry | ListeningEntry>(
   table: string,
   kind: EntryKind,
   id: string,
@@ -163,6 +165,14 @@ export async function createVocab(table: string, fields: VocabFields & { text: s
 
 export async function createWriting(table: string, fields: WritingFields & { text: string }, today: string): Promise<WritingEntry> {
   return createEntry<WritingEntry>(table, 'WRITING', { quizCount: 0, ...fields, pageId: newEntryId(), createdDate: today });
+}
+
+// ---- 듣기 ----
+
+export const listListening = (table: string) => queryPartition<ListeningEntry>(table, 'LISTENING');
+
+export async function createListening(table: string, fields: Omit<ListeningEntry, 'pageId' | 'createdDate'>, today: string): Promise<ListeningEntry> {
+  return createEntry<ListeningEntry>(table, 'LISTENING', { ...fields, pageId: newEntryId(), createdDate: today });
 }
 
 // ---- 외국어 쓰기 연습 ----

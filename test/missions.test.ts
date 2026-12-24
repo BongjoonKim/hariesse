@@ -16,7 +16,7 @@ const byId = (ms: ReturnType<typeof buildMissions>) => Object.fromEntries(ms.map
 describe('buildMissions', () => {
   it('기본 설정이면 6개 미션', () => {
     const ms = buildMissions(DEFAULT_SETTINGS, day(), stats({ vocabDue: 4 }));
-    expect(ms.map((m) => m.id)).toEqual(['vocab', 'writing', 'french', 'add', 'tech', 'book']);
+    expect(ms.map((m) => m.id)).toEqual(['vocab', 'writing', 'french', 'chinese', 'add', 'tech', 'book']);
   });
 
   it('단어 복습 목표는 차례인 것까지만 (상한 = vocabGoal)', () => {
@@ -42,7 +42,7 @@ describe('buildMissions', () => {
   });
 
   it('목표 0 / bookEnabled=false 인 미션은 빠진다', () => {
-    const s = normalizeSettings({ techGoal: 0, addGoal: 0, frenchGoal: 0, bookEnabled: false });
+    const s = normalizeSettings({ techGoal: 0, addGoal: 0, frenchGoal: 0, chineseGoal: 0, bookEnabled: false });
     expect(buildMissions(s, day(), stats()).map((m) => m.id)).toEqual(['vocab', 'writing']);
   });
 
@@ -55,8 +55,8 @@ describe('buildMissions', () => {
 
 describe('summarize', () => {
   it('전부 끝나야 하루 완료', () => {
-    const all = buildMissions(DEFAULT_SETTINGS, day({ writingIds: ['1', '2', '3', '4', '5'], langIds: { fr: ['a', 'b', 'c', 'd', 'e'] }, techIds: ['x'], book: { done: true } }), stats({ addedToday: 3 }));
-    expect(summarize(all)).toEqual({ done: 6, total: 6, complete: true });
+    const all = buildMissions(DEFAULT_SETTINGS, day({ writingIds: ['1', '2', '3', '4', '5'], langIds: { fr: ['a', 'b', 'c', 'd', 'e'], zh: ['a', 'b', 'c', 'd', 'e'] }, techIds: ['x'], book: { done: true } }), stats({ addedToday: 3 }));
+    expect(summarize(all)).toEqual({ done: 7, total: 7, complete: true });
     const some = buildMissions(DEFAULT_SETTINGS, day(), stats({ vocabDue: 2 }));
     expect(summarize(some)).toMatchObject({ done: 0, complete: false });
   });
@@ -110,5 +110,11 @@ describe('프랑스어 미션', () => {
     const old = { vocabGoal: 3, writingGoal: 2, addGoal: 1, techGoal: 1, bookEnabled: false } as never;
     expect(normalizeSettings(old, DEFAULT_SETTINGS).frenchGoal).toBe(5);
     expect(normalizeSettings({ frenchGoal: 0 }, DEFAULT_SETTINGS).frenchGoal).toBe(0);
+    // 중국어도 같다 — 프랑스어와 따로 센다
+    expect(normalizeSettings(old, DEFAULT_SETTINGS).chineseGoal).toBe(5);
+    expect(normalizeSettings({ chineseGoal: 0 }, DEFAULT_SETTINGS).chineseGoal).toBe(0);
+    const zh = buildMissions(DEFAULT_SETTINGS, day({ langIds: { fr: ['a'], zh: ['a', 'b'] } }), stats());
+    expect(zh.find((x) => x.id === 'chinese')).toMatchObject({ done: 2, goal: 5, complete: false });
+    expect(zh.find((x) => x.id === 'french')).toMatchObject({ done: 1 });
   });
 });

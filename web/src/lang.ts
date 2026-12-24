@@ -1,26 +1,30 @@
-import { h, md, type Child } from './dom';
+import { enterSubmits, h, md, type Child } from './dom';
 import { act, api, rerender, state, toast } from './app';
 import { startWriting } from './session';
 import { LANG_SPEC } from '../../src/domain/lang';
 import type { Lang, LangEntry, LangPayload } from '../../src/lib/web-types';
 
 /**
- * 외국어 쓰기 연습 탭 (프랑스어). TOEFL과 별개 — 내 일상을 그 언어로 직접 써 보고 AI가 봐 준다.
+ * 외국어 쓰기 연습 탭 (프랑스어·중국어) — 언어마다 탭이 하나씩이고 화면은 같다. TOEFL과 별개 — 내 일상을 그 언어로 직접 써 보고 AI가 봐 준다.
  * 오늘의 N문장(문법 주제 1개 + 내 생활에 맞춘 문장·짧은 대화)은 AI가 만들고, 하고 싶은 말을 한국어로 등록하면 문제로 들어간다.
  */
 
-const ui = {
-  loading: false,
+interface Ui {
+  loading: boolean;
   /** 문제를 만드는 중 (Bedrock 10초쯤) */
-  preparing: false,
-  adding: false,
-  addText: '',
-  aboutOpen: false,
+  preparing: boolean;
+  adding: boolean;
+  addText: string;
+  aboutOpen: boolean;
   /** 목록에서 모범 문장을 보일지 — 기본은 가린다(스포일러) */
-  show: false,
-};
+  show: boolean;
+}
+/** 화면 상태는 언어마다 따로 — 프랑스어 탭에 쓰던 글이 중국어 탭에 보이지 않게 */
+const uis: Partial<Record<Lang, Ui>> = {};
+const uiOf = (lang: Lang): Ui => (uis[lang] ??= { loading: false, preparing: false, adding: false, addText: '', aboutOpen: false, show: false });
 
 async function loadLang(lang: Lang): Promise<void> {
+  const ui = uiOf(lang);
   if (ui.loading) return;
   ui.loading = true;
   try {
@@ -34,6 +38,7 @@ async function loadLang(lang: Lang): Promise<void> {
 
 /** 오늘 분량을 시작한다. 낼 문장이 모자라면 서버가 먼저 문제를 만든다. */
 export async function startLang(lang: Lang): Promise<void> {
+  const ui = uiOf(lang);
   if (ui.preparing) return;
   ui.preparing = true;
   rerender();
@@ -43,7 +48,7 @@ export async function startLang(lang: Lang): Promise<void> {
   startWriting(res.lang.quizIds.slice(0, res.size), `오늘의 ${LANG_SPEC[lang].name}`, lang);
 }
 
-export const langPreparing = (): boolean => ui.preparing;
+export const langPreparing = (lang: Lang): boolean => uiOf(lang).preparing;
 
 export function langView(lang: Lang): Child {
   const p = state.langs[lang];
@@ -51,6 +56,7 @@ export function langView(lang: Lang): Child {
     void loadLang(lang);
     return h('p', { class: 'boot' }, '불러오는 중…');
   }
+  const ui = uiOf(lang);
   const name = LANG_SPEC[lang].name;
   const left = Math.max(0, p.goal - p.doneToday);
   const done = p.goal > 0 && left === 0;
@@ -96,13 +102,14 @@ function lessonCard(p: LangPayload): Child {
         h(
           'div',
           { class: 'answer' },
-          l.examples.map((x) => h('div', { class: 'ex' }, h('span', { lang: p.lang }, x.text), x.ko && h('span', { class: 'small muted' }, ` — ${x.ko}`)))
+          l.examples.map((x) => h('div', { class: 'ex' }, h('span', { lang: p.lang }, x.text), x.reading && h('span', { class: 'small muted' }, ` ${x.reading}`), x.ko && h('span', { class: 'small muted' }, ` — ${x.ko}`)))
         )
     ),
   ];
 }
 
 function addCard(lang: Lang, name: string): HTMLElement {
+  const ui = uiOf(lang);
   const submit = async () => {
     if (ui.adding || !ui.addText.trim()) return;
     ui.adding = true;
@@ -123,7 +130,9 @@ function addCard(lang: Lang, name: string): HTMLElement {
       placeholder: `오늘 하고 싶었던 말을 한국어로 (예: 나는 아침에 커피를 마셔요)`,
       'aria-label': '하고 싶은 말',
       value: ui.addText,
+      enterkeyhint: 'send',
       oninput: (e: Event) => (ui.addText = (e.target as HTMLTextAreaElement).value),
+      onkeydown: enterSubmits(() => void submit()),
     }),
     h(
       'div',
@@ -135,6 +144,7 @@ function addCard(lang: Lang, name: string): HTMLElement {
 }
 
 function aboutCard(lang: Lang, p: LangPayload): HTMLElement {
+  const ui = uiOf(lang);
   if (!ui.aboutOpen) {
     return h(
       'div',
@@ -167,6 +177,7 @@ function aboutCard(lang: Lang, p: LangPayload): HTMLElement {
 }
 
 function listCard(lang: Lang, p: LangPayload): Child {
+  const ui = uiOf(lang);
   if (p.entries.length === 0) return h('div', { class: 'card center muted' }, '아직 문장이 없어요. 시작을 누르면 오늘의 문제가 만들어져요.');
   const remove = async (e: LangEntry) => {
     if (!confirm(`"${e.korean}" 문제를 삭제할까요?`)) return;
@@ -187,7 +198,7 @@ function listCard(lang: Lang, p: LangPayload): Child {
         h('button', { class: 'link', 'aria-label': '삭제', onclick: () => void remove(e) }, '✕')
       ),
       // 아직 안 써 본 문장의 답은 '답 보이기'를 눌러도 가린다 — 먼저 써 보는 게 연습이라서
-      h('span', { class: 'm', lang }, ui.show && e.quizCount > 0 ? e.text : e.quizCount > 0 ? '•••' : '아직 안 써 본 문장')
+      h('span', { class: 'm', lang }, ui.show && e.quizCount > 0 ? `${e.text}${e.reading ? ` (${e.reading})` : ''}` : e.quizCount > 0 ? '•••' : '아직 안 써 본 문장')
     )
   );
   return [

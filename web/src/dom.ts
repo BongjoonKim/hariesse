@@ -3,6 +3,20 @@
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Attrs = Record<string, unknown>;
 
+/**
+ * 입력창 keydown: Enter = 제출, Shift+Enter = 줄바꿈.
+ * 글자 조합 중(한글·프랑스어 악센트)의 Enter는 조합 확정이라 건드리지 않는다(Safari는 isComposing 대신 keyCode 229).
+ * 빈 칸의 Enter와 꾹 누른 반복 입력은 무시한다 — 실수로 빈 답이 제출되지 않게.
+ */
+export function enterSubmits(submit: () => void): (e: KeyboardEvent) => void {
+  return (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    if (e.repeat || !(e.target as HTMLTextAreaElement).value.trim()) return;
+    submit();
+  };
+}
+
 export function h(tag: string, attrs?: Attrs | null, ...children: Child[]): HTMLElement {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs ?? {})) {

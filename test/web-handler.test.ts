@@ -3,6 +3,7 @@
  */
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 import type { LangEntry } from '../src/domain/lang';
+import type { ListeningEntry } from '../src/domain/listening';
 import type { DayRecord } from '../src/domain/missions';
 import { kstDate, addDays } from '../src/domain/vocab';
 
@@ -17,6 +18,8 @@ const db = {
   vocab: [] as VocabEntry[],
   writing: [] as WritingEntry[],
   fr: [] as LangEntry[],
+  listening: [] as ListeningEntry[],
+  zh: [] as LangEntry[],
   days: new Map<string, DayRecord>(),
   meta: new Map<string, unknown>(),
 };
@@ -66,6 +69,14 @@ jest.mock('../src/lib/bedrock-lang', () => ({
     return { verdict: ai.verdict, corrected: 'Je suis là.', korean: '나 여기 있어.', fixes: [] };
   },
 }));
+const vision = { calls: [] as { data: string; mediaType: string; target: string }[], fail: false };
+jest.mock('../src/lib/bedrock-vision', () => ({
+  extractLinesFromImage: async (_m: string, _r: string, input: { data: string; mediaType: string; target: string }) => {
+    vision.calls.push(input);
+    if (vision.fail) throw new Error('bedrock down');
+    return ['First sentence.', 'Second sentence.'];
+  },
+}));
 jest.mock('../src/lib/vocab-capture', () => ({
   captureExpression: async (_d: unknown, input: { text: string }, today: string) => {
     const entry = { pageId: 'f'.repeat(32), text: input.text, meaning: '뜻', tags: [], box: 0, missCount: 0, createdDate: today, status: 'learning' as const };
@@ -74,7 +85,8 @@ jest.mock('../src/lib/vocab-capture', () => ({
   },
 }));
 jest.mock('../src/lib/study-store', () => {
-  const listOf = (kind: string): { pageId: string }[] => (kind === 'VOCAB' ? db.vocab : kind === 'LANG#fr' ? db.fr : db.writing);
+  const listOf = (kind: string): { pageId: string }[] =>
+    kind === 'VOCAB' ? db.vocab : kind === 'LANG#fr' ? db.fr : kind === 'LANG#zh' ? db.zh : kind === 'LISTENING' ? db.listening : db.writing;
   return {
     listVocab: async () => [...db.vocab],
     listWriting: async () => [...db.writing],
@@ -87,16 +99,23 @@ jest.mock('../src/lib/study-store', () => {
       list[i] = { ...list[i], ...fields };
       return list[i];
     },
-    listLang: async () => [...db.fr],
-    createLang: async (_t: string, lang: 'fr', fields: Partial<LangEntry> & { text: string; origin: 'ai' | 'mine' }, today: string) => {
-      const entry: LangEntry = { quizCount: 0, status: 'active', ...fields, lang, pageId: (0xf000 + db.fr.length).toString(16).padStart(32, '0'), createdDate: today };
-      db.fr.push(entry);
+    listListening: async () => [...db.listening],
+    createListening: async (_t: string, fields: Omit<ListeningEntry, 'pageId' | 'createdDate'>, today: string) => {
+      const entry: ListeningEntry = { ...fields, pageId: (0xa000 + db.listening.length).toString(16).padStart(32, '0'), createdDate: today };
+      db.listening.push(entry);
+      return entry;
+    },
+    listLang: async (_t: string, lang: 'fr' | 'zh') => [...db[lang]],
+    createLang: async (_t: string, lang: 'fr' | 'zh', fields: Partial<LangEntry> & { text: string; origin: 'ai' | 'mine' }, today: string) => {
+      const entry: LangEntry = { quizCount: 0, status: 'active', ...fields, lang, pageId: (0xf000 + db[lang].length).toString(16).padStart(32, '0'), createdDate: today };
+      db[lang].push(entry);
       return entry;
     },
     trashEntry: async (_t: string, _k: string, pageId: string) => {
       store.trashed.push(pageId);
       db.vocab = db.vocab.filter((e) => e.pageId !== pageId);
       db.fr = db.fr.filter((e) => e.pageId !== pageId);
+      db.listening = db.listening.filter((e) => e.pageId !== pageId);
       return true;
     },
     createWriting: async (_t: string, fields: Partial<WritingEntry> & { text: string }, today: string) => {
@@ -150,6 +169,10 @@ beforeEach(() => {
   db.vocab = [vocab(1), vocab(2), vocab(3, { nextReview: addDays(TODAY, 3) })];
   db.writing = [sentence(1), sentence(2)];
   db.fr = [];
+  db.listening = [];
+  vision.calls = [];
+  vision.fail = false;
+  db.zh = [];
   langCalls.batch = [];
   langCalls.fail = false;
   ai.verdict = 'minor';
@@ -242,7 +265,7 @@ describe('오늘의 미션', () => {
   it('전부 끝내면 하루 완료 + 연속 1일', async () => {
     db.vocab = [];
     db.writing = [];
-    db.meta.set('settings', { vocabGoal: 10, writingGoal: 0, frenchGoal: 0, addGoal: 1, techGoal: 1, bookEnabled: true });
+    db.meta.set('settings', { vocabGoal: 10, writingGoal: 0, frenchGoal: 0, chineseGoal: 0, addGoal: 1, techGoal: 1, bookEnabled: true });
     const cookie = await loginCookie();
     await call('POST', '/api/add', { text: 'ubiquitous' }, { cookie });
     await call('POST', '/api/checkin', { kind: 'tech', id: 'article-1' }, { cookie });
@@ -290,6 +313,77 @@ describe('등록 · 수정', () => {
     await call('POST', '/api/vocab/delete', { pageId: id(2) }, { cookie });
     expect(store.trashed).toEqual([id(2)]);
     expect(db.vocab.map((e) => e.pageId)).not.toContain(id(2));
+  });
+});
+
+describe('듣기 · 캡처에서 가져오기', () => {
+  const PNG = Buffer.from('fake image bytes').toString('base64');
+
+  it('듣기 문장은 AI 없이 글만 저장하고(5줄 넘게도), 등록 순서를 남긴다', async () => {
+    const cookie = await loginCookie();
+    const lines = Array.from({ length: 7 }, (_, i) => `Listening line number ${i}.`);
+    const res = await call('POST', '/api/add', { text: lines.join('\n'), target: 'listening' }, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.data.outcomes.map((o: { ok: boolean }) => o.ok)).toEqual(Array(7).fill(true));
+    expect(db.listening.map((e) => e.text)).toEqual(lines);
+    expect(db.listening[1].seq! - db.listening[0].seq!).toBe(1);
+    // 새 표현 등록 미션에 잡힌다
+    expect(res.data.today.missions.find((m: { id: string }) => m.id === 'add').done).toBeGreaterThan(0);
+    const lib = await call('GET', '/api/library', undefined, { cookie });
+    expect(lib.data.listening).toHaveLength(7);
+  });
+
+  it('같은 문장은 다시 만들지 않고, 한국어 줄·31줄 이상은 거절', async () => {
+    const cookie = await loginCookie();
+    await call('POST', '/api/add', { text: 'Could you repeat that?', target: 'listening' }, { cookie });
+    const res = await call('POST', '/api/add', { text: 'could you repeat that\n다시 말해 줄래요?', target: 'listening' }, { cookie });
+    expect(res.data.outcomes[0]).toMatchObject({ ok: true, repeated: true });
+    expect(res.data.outcomes[1].ok).toBe(false);
+    expect(db.listening).toHaveLength(1);
+    const many = Array.from({ length: 31 }, (_, i) => `Line ${i}.`).join('\n');
+    expect((await call('POST', '/api/add', { text: many, target: 'listening' }, { cookie })).status).toBe(400);
+  });
+
+  it('듣기 문장 고치기 · 삭제(TRASH로)', async () => {
+    const cookie = await loginCookie();
+    await call('POST', '/api/add', { text: 'Teh lecture begins at nine.', target: 'listening' }, { cookie });
+    const pageId = db.listening[0].pageId;
+    const fixed = await call('POST', '/api/listening/update', { pageId, text: 'The lecture begins at nine.' }, { cookie });
+    expect(fixed.data.entry).toMatchObject({ text: 'The lecture begins at nine.', key: 'the lecture begins at nine' });
+    expect((await call('POST', '/api/listening/update', { pageId, text: '한국어' }, { cookie })).status).toBe(400);
+    expect((await call('POST', '/api/listening/update', { pageId, action: 'delete' }, { cookie })).status).toBe(200);
+    expect(store.trashed).toEqual([pageId]);
+  });
+
+  it('캡처를 읽어 줄만 돌려준다 — 저장하지 않는다', async () => {
+    expect((await call('POST', '/api/extract', { image: PNG, mediaType: 'image/png', target: 'writing' })).status).toBe(401);
+    const cookie = await loginCookie();
+    const res = await call('POST', '/api/extract', { image: PNG, mediaType: 'image/png', target: 'writing' }, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.data).toEqual({ lines: ['First sentence.', 'Second sentence.'], remaining: 39 });
+    expect(vision.calls).toEqual([{ data: PNG, mediaType: 'image/png', target: 'writing' }]);
+    expect(db.writing).toHaveLength(2);
+    expect(db.listening).toHaveLength(0);
+    expect(db.days.get(TODAY)?.extracts).toBe(1);
+  });
+
+  it('이미지가 아니거나 형식이 다르면 Bedrock을 부르지 않고 400', async () => {
+    const cookie = await loginCookie();
+    expect((await call('POST', '/api/extract', { image: PNG, mediaType: 'application/pdf' }, { cookie })).status).toBe(400);
+    expect((await call('POST', '/api/extract', { image: 'data:image/png;base64,AAAA', mediaType: 'image/png' }, { cookie })).status).toBe(400);
+    expect((await call('POST', '/api/extract', { mediaType: 'image/png' }, { cookie })).status).toBe(400);
+    expect(vision.calls).toHaveLength(0);
+  });
+
+  it('하루 상한을 넘으면 429, 읽기에 실패해도 횟수는 센다', async () => {
+    const cookie = await loginCookie();
+    vision.fail = true;
+    expect((await call('POST', '/api/extract', { image: PNG, mediaType: 'image/jpeg' }, { cookie })).status).toBe(502);
+    expect(db.days.get(TODAY)?.extracts).toBe(1);
+    db.days.set(TODAY, { date: TODAY, writingIds: [], techIds: [], extracts: 40 });
+    vision.calls = [];
+    expect((await call('POST', '/api/extract', { image: PNG, mediaType: 'image/jpeg' }, { cookie })).status).toBe(429);
+    expect(vision.calls).toHaveLength(0);
   });
 });
 
@@ -434,7 +528,7 @@ describe('프랑스어 쓰기', () => {
   it('세션 없이는 401, 없는 언어는 404', async () => {
     expect((await call('GET', '/api/lang/fr')).status).toBe(401);
     const cookie = await loginCookie();
-    expect((await call('GET', '/api/lang/zh', undefined, { cookie })).status).toBe(404);
+    expect((await call('GET', '/api/lang/ja', undefined, { cookie })).status).toBe(404);
     expect((await call('POST', '/api/lang/fr/prepare', {}, { cookie, csrf: false })).status).toBe(403);
   });
 
@@ -493,6 +587,40 @@ describe('프랑스어 쓰기', () => {
     expect(res.data.entry).toMatchObject({ box: 1, nextReview: addDays(TODAY, 1), missCount: 1, lastResult: 'wrong' });
     expect(db.days.get(TODAY)?.aiReviews).toBe(1);
     expect((await call('POST', '/api/lang/fr/review', { pageId: id(900), answer: '   ' }, { cookie })).status).toBe(400);
+  });
+
+  it('중국어: 병음으로 써도 맞고, 프랑스어와 따로 세며 미션 chinese에 잡힌다', async () => {
+    const cookie = await loginCookie();
+    db.zh = [
+      { pageId: id(910), lang: 'zh', origin: 'ai', text: '我是学生。', reading: 'wǒ shì xuésheng', korean: '나는 학생이에요.', quizCount: 0, createdDate: TODAY },
+      { pageId: id(911), lang: 'zh', origin: 'ai', text: '我很忙。', reading: 'wǒ hěn máng', korean: '나는 바빠요.', quizCount: 0, createdDate: TODAY },
+    ];
+    const hanzi = await call('POST', '/api/lang/zh/attempt', { pageId: id(910), answer: '我是学生' }, { cookie });
+    expect(hanzi.data.match).toBe(true);
+    const pinyin = await call('POST', '/api/lang/zh/attempt', { pageId: id(911), answer: 'wo hen mang' }, { cookie });
+    expect(pinyin.data.match).toBe(true);
+    expect(pinyin.data.lang).toMatchObject({ lang: 'zh', doneToday: 2, goal: 5 });
+    expect(pinyin.data.today.missions.find((m: { id: string }) => m.id === 'chinese')).toMatchObject({ done: 2, goal: 5 });
+    expect(pinyin.data.today.missions.find((m: { id: string }) => m.id === 'french')).toMatchObject({ done: 0 });
+    expect(db.days.get(TODAY)?.langIds).toEqual({ zh: [id(910), id(911)] });
+
+    // 틀린 답은 AI에게 — 병음을 같이 넘긴다
+    db.zh.push({ pageId: id(912), lang: 'zh', origin: 'ai', text: '我明天去公司。', reading: 'wǒ míngtiān qù gōngsī', korean: '나는 내일 회사에 가요.', quizCount: 0, createdDate: TODAY });
+    await call('POST', '/api/lang/zh/attempt', { pageId: id(912), answer: '我去公司明天' }, { cookie });
+    const res = await call('POST', '/api/lang/zh/review', { pageId: id(912), answer: '我去公司明天' }, { cookie });
+    expect(res.status).toBe(200);
+    expect(reviewCalls.at(-1)).toMatchObject({ lang: 'zh', reference: '我明天去公司。', referenceReading: 'wǒ míngtiān qù gōngsī' });
+  });
+
+  it('중국어 문제는 zh 목차로 만들고 병음을 같이 저장한다', async () => {
+    const cookie = await loginCookie();
+    const res = await call('POST', '/api/lang/zh/prepare', {}, { cookie });
+    expect(res.status).toBe(200);
+    expect(langCalls.batch[0]).toMatchObject({ lang: 'zh', topic: { id: 'zh-01' }, withLesson: true });
+    expect(db.zh).toHaveLength(5);
+    expect(db.fr).toHaveLength(0);
+    expect(db.meta.get('lang-zh')).toMatchObject({ topicIndex: 0, lesson: { topicId: 'zh-01' } });
+    expect((await call('GET', '/api/lang/ja', undefined, { cookie })).status).toBe(404);
   });
 
   it('하고 싶은 말은 한국어로만 등록하고, 내 문장이 AI 문제보다 먼저 나온다', async () => {

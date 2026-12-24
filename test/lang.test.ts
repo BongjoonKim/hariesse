@@ -1,5 +1,10 @@
 import {
   FR_GRAMMAR,
+  ZH_GRAMMAR,
+  GRAMMAR,
+  LANGS,
+  sameReading,
+  matchesLangEntry,
   LANG_GENERATE_DAILY_CAP,
   topicForToday,
   pickLangEntries,
@@ -11,8 +16,8 @@ import {
   type LangEntry,
   type LangState,
 } from '../src/domain/lang';
-import { buildLangBatchPrompt, parseLangBatch, parseLangCompose, parseLangReview, buildLangReviewPrompt, langReviewSystemPrompt } from '../src/lib/bedrock-lang';
-import { diffWords, diffEdits } from '../src/domain/text-diff';
+import { buildLangBatchPrompt, parseLangBatch, parseLangCompose, parseLangReview, buildLangReviewPrompt, langReviewSystemPrompt, langBatchSystemPrompt, langComposeSystemPrompt } from '../src/lib/bedrock-lang';
+import { diffWords, diffEdits, diffJoiner } from '../src/domain/text-diff';
 
 const TODAY = '2026-12-15';
 const entry = (n: number, f: Partial<LangEntry> = {}): LangEntry => ({
@@ -180,5 +185,99 @@ describe('검수 프롬프트·파서', () => {
     );
     expect(r).toEqual({ verdict: 'minor', corrected: 'Je suis étudiant.', korean: '뜻', fixes: [{ from: '', to: 'étudiant', why: '빠짐' }], comment: '요점' });
     expect(() => parseLangReview('{"verdict": "great"}', input)).toThrow();
+  });
+});
+
+describe('중국어', () => {
+  it('모든 언어에 문법 목차가 있고 id는 언어 코드로 시작하며 겹치지 않는다', () => {
+    for (const lang of LANGS) {
+      const ids = GRAMMAR[lang].map((t) => t.id);
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids.every((x) => x.startsWith(`${lang}-`))).toBe(true);
+    }
+    expect(ZH_GRAMMAR).toHaveLength(30);
+    expect(topicForToday({}, ZH_GRAMMAR, TODAY).topic.id).toBe('zh-01');
+  });
+
+  it('한자 답은 문장부호·띄어쓰기를 보지 않는다', () => {
+    expect(sameLangAnswer('我是学生', '我是学生。')).toBe(true);
+    expect(sameLangAnswer('你好 吗?', '你好吗？')).toBe(true);
+    expect(sameLangAnswer('我是老师', '我是学生。')).toBe(false);
+    expect(sameLangAnswer('。', '好。')).toBe(false);
+  });
+
+  it('병음으로 쓴 답은 성조 표시가 없어도 맞다 (한자가 섞이면 병음으로 보지 않는다)', () => {
+    const entry = { text: '我是学生。', reading: 'wǒ shì xuésheng' };
+    expect(sameReading('wo shi xuesheng', entry.reading)).toBe(true);
+    expect(sameReading('Wǒ shì xué sheng.', entry.reading)).toBe(true);
+    expect(sameReading('nv peng you', 'nǚ péngyou')).toBe(true);
+    expect(sameReading('wo shi laoshi', entry.reading)).toBe(false);
+    expect(sameReading('我 shi xuesheng', entry.reading)).toBe(false);
+    expect(sameReading('', entry.reading)).toBe(false);
+    expect(sameReading('wo shi xuesheng', undefined)).toBe(false);
+    expect(matchesLangEntry('wo shi xuesheng', entry)).toBe(true);
+    expect(matchesLangEntry('我是学生', entry)).toBe(true);
+    // 읽는 법이 없는 언어(프랑스어)는 그대로
+    expect(matchesLangEntry('je suis la', { text: 'Je suis là.' })).toBe(true);
+  });
+
+  it('비교는 한 글자씩, 문장부호는 앞 글자에 붙이고 붙여서 보여 준다', () => {
+    const d = diffWords('我去公司明天', '我明天去公司。');
+    expect(d.model.map((w) => w.text)).toEqual(['我', '明', '天', '去', '公', '司。']);
+    expect(d.model.filter((w) => !w.hit).map((w) => w.text)).toEqual(['明', '天']);
+    expect(d.mine.filter((w) => !w.hit).map((w) => w.text)).toEqual(['明', '天']);
+    expect(diffEdits('我是学生', '我是学生。').every((o) => o.op === 'same')).toBe(false); // 빠진 마침표는 고친 곳
+    expect(diffEdits('我不有猫', '我没有猫').map((o) => `${o.op}:${o.text}`)).toEqual(['same:我', 'del:不', 'ins:没', 'same:有', 'same:猫']);
+    expect(diffJoiner('我是学生。')).toBe('');
+    expect(diffJoiner('Je suis là.')).toBe(' ');
+    // 프랑스어·영어는 그대로 단어 단위
+    expect(diffWords('I go', 'I went').model.map((w) => w.text)).toEqual(['I', 'went']);
+  });
+
+  it('프롬프트: 중국어만 병음 칸을 달라고 한다', () => {
+    expect(langBatchSystemPrompt('zh')).toContain('"reading": ""');
+    expect(langBatchSystemPrompt('zh')).toContain('"contextReading": ""');
+    expect(langBatchSystemPrompt('zh')).toContain('간체자');
+    expect(langComposeSystemPrompt('zh')).toContain('{"answer": "", "note": "", "reading": ""}');
+    expect(langReviewSystemPrompt('zh')).toContain('"betterReading": ""');
+    expect(langReviewSystemPrompt('zh')).toContain('병음으로 쓴 답');
+    for (const p of [langBatchSystemPrompt('fr'), langComposeSystemPrompt('fr'), langReviewSystemPrompt('fr')]) {
+      expect(p).not.toContain('reading');
+      expect(p).not.toContain('병음');
+    }
+    expect(langComposeSystemPrompt('fr')).toContain('{"answer": "", "note": ""}');
+  });
+
+  it('문제·모범 문장 파서가 병음을 읽는다 (대화가 아니면 contextReading은 버린다)', () => {
+    const b = parseLangBatch(
+      JSON.stringify({
+        lesson: { explain: '설명', examples: [{ text: '我是韩国人。', ko: '나는 한국 사람이에요.', reading: 'wǒ shì Hánguó rén' }] },
+        items: [
+          { korean: '나는 학생이에요.', answer: '我是学生。', reading: 'wǒ shì xuésheng', contextReading: 'x' },
+          { korean: '네, 맞아요.', answer: '是的。', reading: 'shì de', context: '你是学生吗？', contextKo: '학생이에요?', contextReading: 'nǐ shì xuésheng ma' },
+        ],
+      }),
+      5
+    );
+    expect(b.lesson?.examples[0].reading).toBe('wǒ shì Hánguó rén');
+    expect(b.items[0]).toMatchObject({ reading: 'wǒ shì xuésheng', contextReading: undefined });
+    expect(b.items[1]).toMatchObject({ context: '你是学生吗？', contextReading: 'nǐ shì xuésheng ma' });
+    expect(parseLangCompose('{"answer":"我喝咖啡。","note":"喝: 마시다","reading":"wǒ hē kāfēi"}')).toEqual({ answer: '我喝咖啡。', note: '喝: 마시다', reading: 'wǒ hē kāfēi' });
+  });
+
+  it('검수: 병음으로 쓴 맞는 답은 한자로 옮긴 문장을 보여 주고, 참고 문장에 병음을 붙여 보낸다', () => {
+    const input = { lang: 'zh' as const, answer: 'wo shi xuesheng', korean: '나는 학생이에요.', reference: '我是学生。', referenceReading: 'wǒ shì xuésheng' };
+    expect(buildLangReviewPrompt(input)).toContain('참고 문장: 我是学生。 (wǒ shì xuésheng)');
+    const ok = parseLangReview(JSON.stringify({ verdict: 'correct', corrected: '我是学生。', reading: 'wǒ shì xuésheng', fixes: [{ from: 'wo shi xuesheng', to: '我是学生', why: '병음 → 한자' }] }), input);
+    expect(ok).toMatchObject({ verdict: 'correct', corrected: '我是学生。', reading: 'wǒ shì xuésheng', fixes: [{ to: '我是学生' }] });
+    // correct인데 다른 문장으로 바꾼 corrected는 버리고, 그 병음도 버린다
+    const other = parseLangReview(JSON.stringify({ verdict: 'correct', corrected: '我是老师。', reading: 'wǒ shì lǎoshī' }), input);
+    expect(other.corrected).toBe('wo shi xuesheng');
+    expect(other.reading).toBeUndefined();
+    const wrong = parseLangReview(
+      JSON.stringify({ verdict: 'minor', corrected: '我没有猫。', reading: 'wǒ méiyǒu māo', fixes: [{ from: '不', to: '没', why: '有의 부정은 没' }], better: '我没养猫。', betterWhy: 'w', betterReading: 'wǒ méi yǎng māo' }),
+      { lang: 'zh', answer: '我不有猫' }
+    );
+    expect(wrong).toMatchObject({ verdict: 'minor', corrected: '我没有猫。', reading: 'wǒ méiyǒu māo', better: '我没养猫。', betterReading: 'wǒ méi yǎng māo' });
   });
 });

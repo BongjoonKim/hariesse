@@ -1,10 +1,10 @@
-import { h, type Child } from './dom';
+import { enterSubmits, h, type Child } from './dom';
 import { act, api, go, langById, rerender, state, toast, upsertLang, upsertVocab, upsertWriting, vocabById, writingById } from './app';
 import type { Lang, LangEntry, LangPayload, ReviewPayload, SentenceReview, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
 import { LANG_SPEC } from '../../src/domain/lang';
-import { diffEdits, diffWords, type DiffOp } from '../../src/domain/text-diff';
+import { diffEdits, diffJoiner, diffWords, type DiffOp } from '../../src/domain/text-diff';
 
-/** 문제 풀이 화면 — 단어 복습(플래시카드), Writing 영작, 외국어(프랑스어) 쓰기. 한 번에 하나만 진행한다. */
+/** 문제 풀이 화면 — 단어 복습(플래시카드), Writing 영작, 외국어(프랑스어·중국어) 쓰기. 한 번에 하나만 진행한다. */
 
 interface ReviewSession {
   kind: 'review';
@@ -222,7 +222,11 @@ function speak(text: string, locale: string): void {
 const canSpeak = (): boolean => typeof window.speechSynthesis !== 'undefined';
 
 /** 자판에 없는 글자 — 누르면 입력칸의 커서 자리에 들어간다 */
-const ACCENTS: Record<Lang, string[]> = { fr: ['é', 'è', 'ê', 'à', 'â', 'ç', 'ù', 'û', 'î', 'ô', 'œ', '’'] };
+const ACCENTS: Record<Lang, string[]> = {
+  fr: ['é', 'è', 'ê', 'à', 'â', 'ç', 'ù', 'û', 'î', 'ô', 'œ', '’'],
+  // 중국어는 병음 자판(IME)으로 쓴다 — 자판에서 찾기 번거로운 전각 문장부호만
+  zh: ['。', '，', '？', '！'],
+};
 
 function accentBar(s: WriteSession, lang: Lang): HTMLElement {
   const insert = (ch: string) => {
@@ -236,7 +240,7 @@ function accentBar(s: WriteSession, lang: Lang): HTMLElement {
   };
   return h(
     'div',
-    { class: 'accents', 'aria-label': '악센트 글자 넣기' },
+    { class: 'accents', 'aria-label': '자판에 없는 글자 넣기' },
     // mousedown을 막아 입력칸의 포커스(휴대폰 자판)가 닫히지 않게 한다
     ACCENTS[lang].map((ch) => h('button', { type: 'button', lang, onmousedown: (e: Event) => e.preventDefault(), onclick: () => insert(ch) }, ch))
   );
@@ -292,6 +296,10 @@ function writeCard(s: WriteSession): Child {
     const last = s.index + 1 >= s.ids.length;
     // 틀렸거나, AI 판정을 못 받았으면(오류) 다시 써 볼 수 있다
     const canRetry = passed === false || (typeof ai === 'object' && !('verdict' in ai));
+    // 그대로 쓰지 못한 답은 AI 판정이 올 때까지 넘어가는 버튼을 숨긴다 — 피드백을 보기 전에 다음·끝내기를 눌러 버리지 않게 (사용자 요청 2026-12-24)
+    const waiting = ai === 'loading';
+    const reading = (s.result.entry as Partial<LangEntry>).reading;
+    const sep = diffJoiner(model);
     return [
       top(s),
       h(
@@ -303,15 +311,19 @@ function writeCard(s: WriteSession): Child {
         h(
           'div',
           { class: 'model', lang: textLang },
-          diff.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), ' ']),
+          diff.model.map((w) => [w.hit ? w.text : h('mark', null, w.text), sep]),
+          sep === '' && ' ',
           lang && canSpeak() && h('button', { class: 'speak', type: 'button', 'aria-label': '모범 문장 듣기', onclick: () => speak(model, LANG_SPEC[lang].locale) }, '🔊')
         ),
-        s.answer.trim() && !s.result.match && h('div', { class: 'mine', lang: textLang }, '내가 쓴 것: ', diff.mine.map((w) => [w.hit ? w.text : h('s', null, w.text), ' '])),
+        reading && h('div', { class: 'reading small muted' }, reading),
+        s.answer.trim() && !s.result.match && h('div', { class: 'mine', lang: textLang }, '내가 쓴 것: ', diff.mine.map((w) => [w.hit ? w.text : h('s', null, w.text), diffJoiner(s.answer)])),
         ai && aiFeedback(ai, s.answer, textLang),
         entry.note && h('div', { class: 'answer' }, h('div', { class: 'note' }, `📒 문장 메모: ${entry.note}`)),
         schedule && h('div', { class: 'small muted' }, schedule)
       ),
-      canRetry
+      waiting
+        ? null
+        : canRetry
         ? h(
             'div',
             { class: 'duo', style: 'margin-top:16px' },
@@ -359,6 +371,7 @@ function writeCard(s: WriteSession): Child {
           'div',
           { class: 'bubble' },
           h('div', { lang: textLang }, `🗣 ${entry.context}`),
+          entry.contextReading && h('div', { class: 'reading small muted' }, entry.contextReading),
           entry.contextKo && h('div', { class: 'small muted' }, entry.contextKo)
         ),
       entry.context && h('span', { class: 'small muted' }, '이렇게 대답해 보세요'),
@@ -369,21 +382,15 @@ function writeCard(s: WriteSession): Child {
         id: 'answer',
         lang: textLang,
         rows: 3,
-        placeholder: lang ? `${LANG_SPEC[lang].name}로 써 보세요` : '영어로 써 보세요',
+        placeholder: lang ? `${LANG_SPEC[lang].name}로 써 보세요${LANG_SPEC[lang].reading ? ` (${LANG_SPEC[lang].reading}으로 써도 돼요)` : ''}` : '영어로 써 보세요',
         autocapitalize: 'sentences',
         spellcheck: false,
         value: s.answer,
         oninput: (e: Event) => (s.answer = (e.target as HTMLTextAreaElement).value),
         // 모바일 자판의 줄바꿈 키도 '보내기'로 보이게
         enterkeyhint: 'send',
-        onkeydown: (e: KeyboardEvent) => {
-          // Enter = 확인, Shift+Enter = 줄바꿈. 글자 조합 중(프랑스어 악센트 등)의 Enter는 조합 확정이라 건드리지 않는다
-          if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
-          e.preventDefault();
-          // 빈 칸에서 실수로 누른 Enter가 '모르겠어요'(틀림)로 기록되지 않게. 꾹 누른 반복 입력도 무시
-          if (e.repeat || !s.answer.trim()) return;
-          void submit();
-        },
+        // Enter = 확인, Shift+Enter = 줄바꿈. 빈 칸의 Enter는 무시 — '모르겠어요'(틀림)로 기록되지 않게
+        onkeydown: enterSubmits(() => void submit()),
       }),
       lang && accentBar(s, lang)
     ),
@@ -432,11 +439,11 @@ function countPass(s: WriteSession): void {
 }
 
 /** 내 문장 그대로 두고 고칠 단어는 빨간 줄, 단어가 빠진 자리는 ‸ 표시. */
-function mineWithMistakes(edits: DiffOp[]): Child[] {
+function mineWithMistakes(edits: DiffOp[], sep: string): Child[] {
   const out: Child[] = [];
   edits.forEach((o, k) => {
-    if (o.op === 'same') out.push(o.text, ' ');
-    else if (o.op === 'del') out.push(h('mark', { class: 'bad' }, o.text), ' ');
+    if (o.op === 'same') out.push(o.text, sep);
+    else if (o.op === 'del') out.push(h('mark', { class: 'bad' }, o.text), sep);
     // 바뀐 구간에 내가 쓴 말 없이 고친 말만 있으면 = 빠뜨린 자리
     else if (edits[k - 1]?.op !== 'del' && edits[k - 1]?.op !== 'ins') out.push(h('span', { class: 'miss', title: '여기에 빠진 말이 있어요' }, '‸'), ' ');
   });
@@ -452,8 +459,10 @@ const VERDICT_LABEL: Record<SentenceReview['verdict'], string> = {
 function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: string, textLang = 'en'): HTMLElement {
   if (ai === 'loading') return h('div', { class: 'ai-box muted small' }, '🤖 AI가 내 문장을 보는 중…');
   if (!('verdict' in ai)) return h('div', { class: 'ai-box muted small' }, `🤖 AI 피드백을 못 받았어요: ${ai.error}`);
-  // 프랑스어는 맞은 답(correct)에도 악센트를 바로잡은 문장이 올 수 있다 — 그것도 보여 준다
+  // 프랑스어는 맞은 답(correct)에도 악센트를 바로잡은 문장이 올 수 있다 — 그것도 보여 준다 (중국어는 병음 → 한자)
   const edits = ai.corrected.trim() !== answer.trim() ? diffEdits(answer, ai.corrected) : undefined;
+  const mineSep = diffJoiner(answer);
+  const fixedSep = diffJoiner(ai.corrected);
   return h(
     'div',
     { class: 'ai-box' },
@@ -464,9 +473,10 @@ function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: 
         'div',
         { class: 'ai-sec' },
         h('div', { class: 'small muted' }, '내 문장에서 틀린 곳'),
-        h('div', { class: 'model edits', lang: textLang }, mineWithMistakes(edits)),
+        h('div', { class: 'model edits', lang: textLang }, mineWithMistakes(edits, mineSep)),
         h('div', { class: 'small muted' }, '이렇게 고치면 돼요'),
-        h('div', { class: 'model', lang: textLang }, edits.filter((o) => o.op !== 'del').map((o) => [o.op === 'ins' ? h('mark', null, o.text) : o.text, ' ']))
+        h('div', { class: 'model', lang: textLang }, edits.filter((o) => o.op !== 'del').map((o) => [o.op === 'ins' ? h('mark', null, o.text) : o.text, fixedSep])),
+        ai.reading && h('div', { class: 'reading small muted' }, ai.reading)
       ),
     ai.fixes.length > 0 &&
       h(
@@ -487,6 +497,7 @@ function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: 
         { class: 'ai-sec' },
         h('div', { class: 'small muted' }, '✨ 이렇게 쓰면 더 자연스러워요'),
         h('div', { class: 'better', lang: textLang }, ai.better),
+        ai.betterReading && h('div', { class: 'reading small muted' }, ai.betterReading),
         ai.betterWhy && h('div', { class: 'small' }, ai.betterWhy)
       ),
     ai.comment && h('div', { class: 'note' }, `📌 ${ai.comment}`)

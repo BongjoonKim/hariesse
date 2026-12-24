@@ -11,7 +11,8 @@ import { buildWebAssets } from '../lib/stacks/web-stack';
 import { kstDate, addDays, applyReview, pickDueEntries, normalizeVocabKey } from '../src/domain/vocab';
 import { applyQuizSent, pickQuizEntries, normalizeWritingKey, sameWritingAnswer, applyWritingResult, isWritingRetryDue } from '../src/domain/writing';
 import { buildMissions, summarize, computeStreak, lastDays, normalizeSettings, emptyDay, DEFAULT_SETTINGS, type DayRecord } from '../src/domain/missions';
-import { FR_GRAMMAR, pickLangEntries, isFreshOrDue, sessionSize, sameLangAnswer, type LangEntry, type LangLesson } from '../src/domain/lang';
+import { GRAMMAR, isLang, matchesLangEntry, pickLangEntries, isFreshOrDue, sessionSize, sameLangAnswer, type Lang, type LangEntry, type LangLesson } from '../src/domain/lang';
+import { byListeningOrder, type ListeningEntry } from '../src/domain/listening';
 import type { VocabEntry, WritingEntry } from '../src/lib/types';
 
 const PORT = Number(process.env.PORT ?? 4173);
@@ -63,6 +64,11 @@ let writing: WritingEntry[] = [
   // 두 번째 문장은 어제 틀려서 오늘 다시 쓸 문장 (다시 쓰기 미리보기)
   ...(i === 1 ? { box: 1, nextReview: today, missCount: 1, lastAttempted: addDays(today, -1), lastResult: 'wrong' as const } : {}),
 }));
+let listening: ListeningEntry[] = [
+  'The lecture will focus on the migration patterns of monarch butterflies.',
+  'Could you tell me where the registrar\'s office is?',
+  'I was wondering if I could get an extension on the paper.',
+].map((text, i) => ({ pageId: id(500 + i), text, key: text.toLowerCase(), source: 'Web', createdDate: addDays(today, -1), seq: i }));
 const days = new Map<string, DayRecord>();
 for (const n of [1, 2, 3, 5, 6, 8, 9, 10, 11, 14, 20, 21, 22, 30]) days.set(addDays(today, -n), { ...emptyDay(addDays(today, -n)), done: 5, total: 5, complete: true });
 for (const n of [4, 7, 15]) days.set(addDays(today, -n), { ...emptyDay(addDays(today, -n)), done: 2, total: 5, complete: false });
@@ -76,7 +82,7 @@ function todayPayload() {
   const missions = buildMissions(settings, d, {
     vocabDue: due.length,
     vocabReviewedToday: vocab.filter((e) => e.lastReviewed === today).length,
-    addedToday: [...vocab, ...writing].filter((e) => e.createdDate === today).length,
+    addedToday: [...vocab, ...writing, ...listening].filter((e) => e.createdDate === today).length,
     writingAvailable: quizAll.length,
   });
   const summary = summarize(missions);
@@ -92,88 +98,125 @@ function todayPayload() {
   };
 }
 
-// ---- 프랑스어 쓰기 (미리보기) — 실제로는 Bedrock이 문제를 만들고 답을 본다
-const FR_SAMPLES: [korean: string, answer: string, note: string, context?: string, contextKo?: string][] = [
-  ['나는 개발자예요.', 'Je suis développeur.', '직업 앞에는 관사를 쓰지 않는다. développeur: 개발자'],
-  ['나는 서울에 살아요.', 'J’habite à Séoul.', 'je + 모음 → j’. 도시 앞에는 à'],
-  ['나는 피곤해요.', 'Je suis fatigué.', 'fatigué: 피곤한 (여성이면 fatiguée)'],
-  ['잘 지내요, 고마워요. 당신은요? (존댓말)', 'Ça va bien, merci. Et vous ?', 'Et vous ?: 당신은요?', 'Bonjour ! Ça va ?', '안녕하세요! 잘 지내요?'],
-  ['네, 저는 한국 사람이에요.', 'Oui, je suis coréen.', 'coréen: 한국인 (여성이면 coréenne)', 'Vous êtes coréen ?', '한국 분이세요?'],
-];
-let frSeq = 0;
-let frAbout: string | undefined = '서울에 사는 개발자. 아침엔 커피, 주말엔 여행.';
-let frLesson: LangLesson | undefined;
-let fr: LangEntry[] = [
-  {
-    pageId: id(900), lang: 'fr', origin: 'ai', text: 'J’ai un chat.', korean: '나는 고양이가 한 마리 있어요.', note: 'avoir: j’ai. chat는 남성 명사라 un',
-    quizCount: 1, status: 'active', createdDate: addDays(today, -1), lastQuizzed: addDays(today, -1),
-    box: 1, nextReview: today, missCount: 1, lastAttempted: addDays(today, -1), lastResult: 'wrong',
-  },
-];
-function frGenerate(): void {
-  const topic = FR_GRAMMAR[0];
-  frLesson = {
-    date: today, topicId: topic.id, title: topic.title,
+// ---- 외국어 쓰기 (미리보기: 프랑스어·중국어) — 실제로는 Bedrock이 문제를 만들고 답을 본다
+type Sample = [korean: string, answer: string, note: string, context?: string, contextKo?: string, reading?: string, contextReading?: string];
+const SAMPLES: Record<Lang, Sample[]> = {
+  fr: [
+    ['나는 개발자예요.', 'Je suis développeur.', '직업 앞에는 관사를 쓰지 않는다. développeur: 개발자'],
+    ['나는 서울에 살아요.', 'J’habite à Séoul.', 'je + 모음 → j’. 도시 앞에는 à'],
+    ['나는 피곤해요.', 'Je suis fatigué.', 'fatigué: 피곤한 (여성이면 fatiguée)'],
+    ['잘 지내요, 고마워요. 당신은요? (존댓말)', 'Ça va bien, merci. Et vous ?', 'Et vous ?: 당신은요?', 'Bonjour ! Ça va ?', '안녕하세요! 잘 지내요?'],
+    ['네, 저는 한국 사람이에요.', 'Oui, je suis coréen.', 'coréen: 한국인 (여성이면 coréenne)', 'Vous êtes coréen ?', '한국 분이세요?'],
+  ],
+  zh: [
+    ['나는 개발자예요.', '我是程序员。', '是는 명사를 이을 때 쓴다. 程序员(chéngxùyuán): 개발자', undefined, undefined, 'wǒ shì chéngxùyuán'],
+    ['나는 서울에 살아요.', '我住在首尔。', '住在 + 장소: ~에 살다. 首尔(Shǒu’ěr): 서울', undefined, undefined, 'wǒ zhù zài Shǒu’ěr'],
+    ['이건 내 휴대폰이에요.', '这是我的手机。', '我的: 나의. 手机(shǒujī): 휴대폰', undefined, undefined, 'zhè shì wǒ de shǒujī'],
+    ['저는 잘 지내요, 고마워요.', '我很好，谢谢。', '형용사 앞에는 是가 아니라 很', '你好吗？', '잘 지내요?', 'wǒ hěn hǎo, xièxie', 'nǐ hǎo ma'],
+    ['네, 저는 한국 사람이에요.', '是的，我是韩国人。', '韩国人(Hánguó rén): 한국 사람', '你是韩国人吗？', '한국 사람이에요?', 'shì de, wǒ shì Hánguó rén', 'nǐ shì Hánguó rén ma'],
+  ],
+};
+const PREVIEW_LESSON: Record<Lang, Pick<LangLesson, 'explain' | 'examples'>> = {
+  fr: {
     explain: '(미리보기) être는 "~이다"예요.\nje suis · tu es · il/elle est · nous sommes · vous êtes · ils/elles sont\n직업을 말할 때는 관사 없이: Je suis étudiant.',
     examples: [{ text: 'Je suis coréen.', ko: '나는 한국 사람이에요.' }, { text: 'Elle est médecin.', ko: '그녀는 의사예요.' }],
-  };
-  for (const [korean, text, note, context, contextKo] of FR_SAMPLES) {
-    fr.push({ pageId: id(1000 + frSeq++), lang: 'fr', origin: 'ai', text, korean: frSeq > 5 ? `${korean} (${frSeq})` : korean, note, context, contextKo, grammar: topic.id, source: topic.title, quizCount: 0, status: 'active', createdDate: today });
+  },
+  zh: {
+    explain: '(미리보기) 是(shì)는 "~이다"예요. 주어가 바뀌어도 모양이 그대로예요.\n我是 · 你是 · 他/她是 · 我们是\n부정은 不是. 형용사 앞에는 是를 쓰지 않아요(我很忙).',
+    examples: [{ text: '我是韩国人。', ko: '나는 한국 사람이에요.', reading: 'wǒ shì Hánguó rén' }, { text: '他不是老师。', ko: '그는 선생님이 아니에요.', reading: 'tā bú shì lǎoshī' }],
+  },
+};
+const PREVIEW_MINE: Record<Lang, Pick<LangEntry, 'text' | 'note' | 'reading'>> = {
+  fr: { text: 'Je bois un café le matin.', note: '(미리보기) le matin: 아침에' },
+  zh: { text: '我早上喝咖啡。', note: '(미리보기) 시간(早上)은 동사 앞에', reading: 'wǒ zǎoshang hē kāfēi' },
+};
+const langGoalOf = (lang: Lang): number => (lang === 'fr' ? settings.frenchGoal : settings.chineseGoal);
+let langSeq = 0;
+const langDb: Record<Lang, { about?: string; lesson?: LangLesson; entries: LangEntry[] }> = {
+  fr: {
+    about: '서울에 사는 개발자. 아침엔 커피, 주말엔 여행.',
+    entries: [
+      {
+        pageId: id(900), lang: 'fr', origin: 'ai', text: 'J’ai un chat.', korean: '나는 고양이가 한 마리 있어요.', note: 'avoir: j’ai. chat는 남성 명사라 un',
+        quizCount: 1, status: 'active', createdDate: addDays(today, -1), lastQuizzed: addDays(today, -1),
+        box: 1, nextReview: today, missCount: 1, lastAttempted: addDays(today, -1), lastResult: 'wrong',
+      },
+    ],
+  },
+  zh: {
+    entries: [
+      {
+        pageId: id(950), lang: 'zh', origin: 'ai', text: '我有一只猫。', reading: 'wǒ yǒu yì zhī māo', korean: '나는 고양이가 한 마리 있어요.', note: '有: 있다. 고양이의 양사는 只',
+        quizCount: 1, status: 'active', createdDate: addDays(today, -1), lastQuizzed: addDays(today, -1),
+        box: 1, nextReview: today, missCount: 1, lastAttempted: addDays(today, -1), lastResult: 'wrong',
+      },
+    ],
+  },
+};
+function langGenerate(lang: Lang): void {
+  const topic = GRAMMAR[lang][0];
+  langDb[lang].lesson = { date: today, topicId: topic.id, title: topic.title, ...PREVIEW_LESSON[lang] };
+  for (const [korean, text, note, context, contextKo, reading, contextReading] of SAMPLES[lang]) {
+    const n = langSeq++;
+    const again = langDb[lang].entries.some((x) => x.korean === korean);
+    langDb[lang].entries.push({ pageId: id(1000 + n), lang, origin: 'ai', text, korean: again ? `${korean} (${n})` : korean, note, context, contextKo, reading, contextReading, grammar: topic.id, source: topic.title, quizCount: 0, status: 'active', createdDate: today });
   }
 }
-function frPayload() {
-  const attempted = new Set(day().langIds?.fr ?? []);
-  const queue = pickLangEntries(fr, today).filter((e) => !attempted.has(e.pageId));
+function langPayload(lang: Lang) {
+  const db = langDb[lang];
+  const attempted = new Set(day().langIds?.[lang] ?? []);
+  const queue = pickLangEntries(db.entries, today).filter((e) => !attempted.has(e.pageId));
   return {
-    lang: 'fr', entries: fr, quizIds: queue.map((e) => e.pageId), retryIds: queue.filter((e) => isWritingRetryDue(e, today)).map((e) => e.pageId),
-    doneToday: attempted.size, goal: settings.frenchGoal, lesson: frLesson, about: frAbout, canGenerate: true,
+    lang, entries: db.entries, quizIds: queue.map((e) => e.pageId), retryIds: queue.filter((e) => isWritingRetryDue(e, today)).map((e) => e.pageId),
+    doneToday: attempted.size, goal: langGoalOf(lang), lesson: db.lesson, about: db.about, canGenerate: true,
   };
 }
-function frRoute(action: string, body: Record<string, any>): [number, unknown] {
-  const e = fr.find((x) => x.pageId === body.pageId);
+function langRoute(lang: Lang, action: string, body: Record<string, any>): [number, unknown] {
+  const db = langDb[lang];
+  const e = db.entries.find((x) => x.pageId === body.pageId);
   switch (action) {
-    case '': return [200, frPayload()];
+    case '': return [200, langPayload(lang)];
     case 'prepare': {
-      const attempted = new Set(day().langIds?.fr ?? []);
-      const size = sessionSize(settings.frenchGoal || 5, attempted.size);
-      if (fr.filter((x) => !attempted.has(x.pageId) && isFreshOrDue(x, today)).length < size) frGenerate();
-      return [200, { lang: frPayload(), size }];
+      const attempted = new Set(day().langIds?.[lang] ?? []);
+      const size = sessionSize(langGoalOf(lang) || 5, attempted.size);
+      if (db.entries.filter((x) => !attempted.has(x.pageId) && isFreshOrDue(x, today)).length < size) langGenerate(lang);
+      return [200, { lang: langPayload(lang), size }];
     }
     case 'attempt': {
       if (!e) return [404, { error: '없는 문장이에요' }];
       const answer = String(body.answer ?? '');
-      const match = sameLangAnswer(answer, e.text);
+      const match = matchesLangEntry(answer, e);
       if (e.lastQuizzed !== today) Object.assign(e, applyQuizSent(e, today));
       if (match || !answer.trim()) Object.assign(e, applyWritingResult(e, match, today) ?? {});
       const d = day();
-      const ids = d.langIds?.fr ?? [];
-      if (!ids.includes(e.pageId)) days.set(today, { ...d, langIds: { ...d.langIds, fr: [...ids, e.pageId] } });
-      return [200, { entry: e, match, lang: frPayload(), today: todayPayload() }];
+      const ids = d.langIds?.[lang] ?? [];
+      if (!ids.includes(e.pageId)) days.set(today, { ...d, langIds: { ...d.langIds, [lang]: [...ids, e.pageId] } });
+      return [200, { entry: e, match, lang: langPayload(lang), today: todayPayload() }];
     }
     case 'review': {
       if (!e) return [404, { error: '없는 문장이에요' }];
-      // 가짜 판정: 모범 문장의 첫 단어로 시작하면 correct, 아니면 minor
+      // 가짜 판정: 모범 문장의 첫 단어(중국어는 첫 글자)로 시작하면 correct, 아니면 minor
       const answer = String(body.answer ?? '').trim();
-      const first = (x: string) => x.split(/\s+/)[0] ?? '';
+      const first = (x: string) => (lang === 'zh' ? [...x][0] : x.split(/\s+/)[0]) ?? '';
       const verdict = sameLangAnswer(first(answer), first(e.text)) ? 'correct' : 'minor';
       Object.assign(e, applyWritingResult(e, verdict === 'correct', today) ?? {});
       return [200, {
         entry: e,
         review: verdict === 'correct' ? { verdict, corrected: answer, korean: e.korean, fixes: [] } : {
-          verdict, corrected: e.text, korean: e.korean,
-          fixes: [{ from: first(answer), to: first(e.text), why: '(미리보기) je 뒤 모음은 j’로 줄인다' }],
-          comment: '(미리보기) 명사의 성에 맞는 관사 고르기',
+          verdict, corrected: e.text, korean: e.korean, reading: e.reading,
+          fixes: [{ from: first(answer), to: first(e.text), why: lang === 'zh' ? '(미리보기) 주어가 먼저 온다' : '(미리보기) je 뒤 모음은 j’로 줄인다' }],
+          comment: lang === 'zh' ? '(미리보기) 시간은 동사 앞에' : '(미리보기) 명사의 성에 맞는 관사 고르기',
         },
         remaining: 149,
       }];
     }
     case 'add': {
-      const entry: LangEntry = { pageId: id(2000 + frSeq++), lang: 'fr', origin: 'mine', text: 'Je bois un café le matin.', korean: String(body.korean).trim(), note: '(미리보기) le matin: 아침에', source: '내 문장', quizCount: 0, status: 'active', createdDate: today };
-      fr.push(entry);
-      return [200, { entry, repeated: false, lang: frPayload() }];
+      const entry: LangEntry = { pageId: id(2000 + langSeq++), lang, origin: 'mine', ...PREVIEW_MINE[lang], korean: String(body.korean).trim(), source: '내 문장', quizCount: 0, status: 'active', createdDate: today };
+      db.entries.push(entry);
+      return [200, { entry, repeated: false, lang: langPayload(lang) }];
     }
-    case 'profile': frAbout = String(body.about ?? '').trim() || undefined; return [200, { lang: frPayload() }];
-    case 'update': fr = fr.filter((x) => x.pageId !== body.pageId); return [200, { lang: frPayload() }];
+    case 'profile': db.about = String(body.about ?? '').trim() || undefined; return [200, { lang: langPayload(lang) }];
+    case 'update': db.entries = db.entries.filter((x) => x.pageId !== body.pageId); return [200, { lang: langPayload(lang) }];
     default: return [404, { error: '없는 주소예요' }];
   }
 }
@@ -191,12 +234,13 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
   if (url === '/api/login') return body.password === 'preview' ? [200, { ok: true }, 'hs=preview; Path=/; HttpOnly'] : [401, { error: '비밀번호가 달라요 (미리보기: preview)' }];
   if (url === '/api/logout') return [200, { ok: true }, 'hs=; Path=/; Max-Age=0'];
   if (!authed) return [401, { error: '로그인이 필요해요' }];
-  if (url.startsWith('/api/lang/fr')) return frRoute(url.slice('/api/lang/fr'.length).replace(/^\//, ''), body);
+  const langUrl = /^\/api\/lang\/([a-z]{2})(?:\/([a-z]+))?$/.exec(url);
+  if (langUrl) return isLang(langUrl[1]) ? langRoute(langUrl[1], langUrl[2] ?? '', body) : [404, { error: '아직 없는 언어예요' }];
   const v = () => vocab.find((e) => e.pageId === body.pageId)!;
   const w = () => writing.find((e) => e.pageId === body.pageId)!;
   switch (`${method} ${url}`) {
     case 'GET /api/today': return [200, todayPayload()];
-    case 'GET /api/library': return [200, { vocab, writing }];
+    case 'GET /api/library': return [200, { vocab, writing, listening: [...listening].sort(byListeningOrder) }];
     case 'GET /api/tech': return [200, TECH];
     case 'POST /api/vocab/review': {
       const e = v();
@@ -253,6 +297,11 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
       const outcomes = String(body.text).split('\n').map((l) => l.trim()).filter(Boolean).map((input, i) => {
         if (/[가-힣]/.test(input.split('::')[0])) return { input, ok: false, error: '영어만 적어 주세요. 뜻을 같이 적으려면 "표현 :: 뜻"' };
         const pageId = id(Date.now() % 1e9 + i);
+        if (body.target === 'listening') {
+          const e: ListeningEntry = { pageId, text: input, source: 'Web', createdDate: today, seq: Date.now() * 100 + i };
+          listening.push(e);
+          return { input, ok: true, listening: e };
+        }
         if (body.target === 'writing') {
           const e: WritingEntry = { pageId, text: input, korean: '(미리보기) 한국어 문제', quizCount: 0, status: 'active', source: 'Web', createdDate: today };
           writing.push(e);
@@ -263,6 +312,25 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
         return { input, ok: true, vocab: e };
       });
       return [200, { outcomes, today: todayPayload() }];
+    }
+    case 'POST /api/extract':
+      // 미리보기용 가짜 — 실제로는 Bedrock이 캡처를 읽는다
+      if (typeof body.image !== 'string' || !body.image) return [400, { error: '이미지가 필요해요' }];
+      return [200, {
+        lines: body.target === 'vocab'
+          ? ['meticulous :: 꼼꼼한', 'come up with', 'substantial', 'in the long run', 'feasible', 'account for', 'prevalent']
+          : ['The professor explains how coral reefs form.', 'Students are expected to submit their proposals by Friday.', 'What does the woman imply about the library?'],
+        remaining: 39,
+      }];
+    case 'POST /api/listening/update': {
+      const e = listening.find((x) => x.pageId === body.pageId);
+      if (!e) return [404, { error: '없는 문장이에요' }];
+      if (body.action === 'delete') {
+        listening = listening.filter((x) => x.pageId !== body.pageId);
+        return [200, { ok: true, today: todayPayload() }];
+      }
+      e.text = String(body.text ?? '').trim() || e.text;
+      return [200, { entry: e, today: todayPayload() }];
     }
     case 'POST /api/checkin': {
       const d = day();
