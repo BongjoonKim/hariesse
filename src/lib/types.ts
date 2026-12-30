@@ -159,6 +159,14 @@ export interface SentenceReview {
   betterReading?: string;
 }
 
+/** 단어 복습에서 직접 쓴 해석의 판정 — `POST /api/vocab/check` */
+export interface MeaningCheck {
+  /** correct = 뜻이 맞음 / partial = 방향은 맞지만 빠지거나 어긋난 데가 있음 / wrong = 뜻이 다름 */
+  verdict: 'correct' | 'partial' | 'wrong';
+  /** 무엇이 다른지 한두 문장 (한국어). 카드의 뜻과 그대로 같으면 없다 */
+  comment?: string;
+}
+
 /** Notion "TOEFL Writing" DB 한 행. 사용자가 공부하며 쓴 영어 문장 — Notion이 원본 저장소다. */
 export interface WritingEntry {
   /** Notion page id (하이픈 없는 32자) */

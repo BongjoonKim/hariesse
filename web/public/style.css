@@ -132,6 +132,9 @@ label.field { display: grid; gap: 4px; font-size: 13px; font-weight: 600; color:
 .answer .meaning { font-size: 19px; font-weight: 700; }
 .answer .ex { white-space: pre-wrap; color: var(--muted); font-size: 15px; }
 .answer .note { white-space: pre-wrap; background: var(--bg); border-radius: 12px; padding: 10px 12px; font-size: 14px; }
+.flash textarea { text-align: left; min-height: 64px; }
+.mine-meaning { text-align: left; }
+.mine-meaning .typed { font-size: 17px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
 .prompt { font-size: 20px; font-weight: 700; line-height: 1.5; }
 .model { font-size: 18px; line-height: 1.6; }
