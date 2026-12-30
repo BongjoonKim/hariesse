@@ -1,6 +1,6 @@
 import type { Mission, MissionSettings, DaySummary } from '../domain/missions';
 import type { TechArticle } from './study-store';
-import type { SentenceReview, VocabEntry, WritingEntry } from './types';
+import type { MeaningCheck, SentenceReview, VocabEntry, WritingEntry } from './types';
 import type { Lang, LangEntry, LangLesson } from '../domain/lang';
 import type { AddTarget, ListeningEntry } from '../domain/listening';
 
@@ -79,6 +79,13 @@ export interface ReviewPayload {
   entry?: WritingEntry;
 }
 
+/** `POST /api/vocab/check` 응답 — 복습 중 직접 쓴 해석의 판정. 저장하지 않는다. */
+export interface VocabCheckPayload {
+  check: MeaningCheck;
+  /** 오늘 남은 AI 검수 횟수 */
+  remaining: number;
+}
+
 /** `GET /api/lang/<lang>` — 외국어 쓰기 연습 화면 한 벌. 바꾸는 요청도 응답의 `lang`에 이걸 돌려준다. */
 export interface LangPayload {
   lang: Lang;
@@ -100,4 +107,4 @@ export interface LangPayload {
 }
 
 export type { Lang, LangEntry, LangLesson, AddTarget, ListeningEntry };
-export type { SentenceReview, TechArticle, Mission, MissionSettings, DaySummary, VocabEntry, WritingEntry };
+export type { MeaningCheck, SentenceReview, TechArticle, Mission, MissionSettings, DaySummary, VocabEntry, WritingEntry };

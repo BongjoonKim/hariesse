@@ -40,7 +40,12 @@ jest.mock('../src/lib/config', () => ({
 jest.mock('../src/lib/dynamo', () => ({ getLearningProgress: async () => undefined }));
 const reviewCalls: unknown[] = [];
 const ai = { verdict: 'minor' };
+const meaningCalls: unknown[] = [];
 jest.mock('../src/lib/bedrock', () => ({
+  checkMeaning: async (_m: string, _r: string, input: unknown) => {
+    meaningCalls.push(input);
+    return { verdict: 'partial', comment: '뉘앙스가 달라요' };
+  },
   enrichWriting: async () => ({ korean: '나는 간다.', corrected: 'I go.', note: '대문자' }),
   reviewSentence: async (_m: string, _r: string, input: { answer: string }) => {
     reviewCalls.push(input);
@@ -181,6 +186,7 @@ beforeEach(() => {
   store.updates = [];
   store.trashed = [];
   reviewCalls.length = 0;
+  meaningCalls.length = 0;
 });
 
 describe('인증', () => {
@@ -474,6 +480,43 @@ describe('AI 검수', () => {
     db.days.set(TODAY, { date: TODAY, writingIds: [], techIds: [], aiReviews: 150 });
     expect((await call('POST', '/api/review', { answer: 'I go.' }, { cookie })).status).toBe(429);
     expect(reviewCalls).toHaveLength(0);
+  });
+});
+
+describe('단어 해석 확인', () => {
+  it('로그인 없이는 401', async () => {
+    expect((await call('POST', '/api/vocab/check', { pageId: id(1), answer: '뜻' })).status).toBe(401);
+  });
+
+  it('카드의 뜻과 같으면 AI를 부르지 않고 맞음 — 횟수도 안 센다', async () => {
+    const cookie = await loginCookie();
+    db.vocab[0] = vocab(1, { meaning: '완화하다, 경감하다' });
+    const res = await call('POST', '/api/vocab/check', { pageId: id(1), answer: ' 경감하다. ' }, { cookie });
+    expect(res.status).toBe(200);
+    expect(res.data).toEqual({ check: { verdict: 'correct' }, remaining: 150 });
+    expect(meaningCalls).toHaveLength(0);
+    expect(db.days.get(TODAY)?.aiReviews).toBeUndefined();
+  });
+
+  it('다르게 쓴 해석은 AI가 판정하고 횟수를 센다 — 복습 일정은 그대로', async () => {
+    const cookie = await loginCookie();
+    const res = await call('POST', '/api/vocab/check', { pageId: id(1), answer: '줄이다' }, { cookie });
+    expect(res.data).toEqual({ check: { verdict: 'partial', comment: '뉘앙스가 달라요' }, remaining: 149 });
+    expect(meaningCalls[0]).toEqual({ text: 'word1', kind: 'word', meaning: '뜻1', answer: '줄이다' });
+    expect(db.days.get(TODAY)!.aiReviews).toBe(1);
+    expect(store.updates).toHaveLength(0);
+  });
+
+  it('빈 답·너무 긴 답은 400, 없는 표현은 404, 하루 상한을 넘으면 429', async () => {
+    const cookie = await loginCookie();
+    expect((await call('POST', '/api/vocab/check', { pageId: id(1), answer: '  ' }, { cookie })).status).toBe(400);
+    expect((await call('POST', '/api/vocab/check', { pageId: id(1), answer: '가'.repeat(301) }, { cookie })).status).toBe(400);
+    expect((await call('POST', '/api/vocab/check', { pageId: id(999), answer: '뜻' }, { cookie })).status).toBe(404);
+    db.days.set(TODAY, { date: TODAY, writingIds: [], techIds: [], aiReviews: 150 });
+    expect((await call('POST', '/api/vocab/check', { pageId: id(1), answer: '줄이다' }, { cookie })).status).toBe(429);
+    // 상한을 넘어도 카드의 뜻과 같은 답은 판정해 준다 (AI를 안 부르므로)
+    expect((await call('POST', '/api/vocab/check', { pageId: id(1), answer: '뜻1' }, { cookie })).data.check.verdict).toBe('correct');
+    expect(meaningCalls).toHaveLength(0);
   });
 });
 

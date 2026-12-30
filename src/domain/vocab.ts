@@ -254,6 +254,25 @@ export function applyRepeatCapture(entry: ReviewFields, today: string): ReviewFi
   return { ...reviewFieldsOf(entry), missCount };
 }
 
+/** 해석 비교용: 괄호 설명·문장부호·띄어쓰기를 뺀다. */
+function meaningKey(s: string): string {
+  return s
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
+    .replace(/[\s.,!?~'"“”‘’·…-]/g, '')
+    .toLowerCase();
+}
+
+/**
+ * 직접 쓴 해석이 카드의 뜻과 그대로 같은지 (AI를 부르지 않고 맞음으로 칠 수 있는 경우). 순수함수.
+ * 뜻이 여러 개면("완화하다, 경감하다") 그중 하나만 써도, 전부 써도 같다고 본다. 낱말이 다른 해석은 여기서 판정하지 않는다(AI가 본다).
+ */
+export function sameMeaning(answer: string, meaning: string | undefined): boolean {
+  const mine = meaningKey(answer);
+  if (!mine || !meaning) return false;
+  if (mine === meaningKey(meaning)) return true;
+  return meaning.split(/[,;/\n]/).some((part) => meaningKey(part) === mine);
+}
+
 /** 오늘 복습할 표현: 다음 복습일이 오늘 이전이고 외우지 않은 것. 오래 밀린 순 → 많이 헷갈린 순. */
 export function pickDueEntries(entries: VocabEntry[], today: string, limit: number): VocabEntry[] {
   return entries

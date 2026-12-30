@@ -8,7 +8,7 @@ import * as http from 'http';
 import * as fs from 'fs';
 import * as path from 'path';
 import { buildWebAssets } from '../lib/stacks/web-stack';
-import { kstDate, addDays, applyReview, pickDueEntries, normalizeVocabKey } from '../src/domain/vocab';
+import { kstDate, addDays, applyReview, pickDueEntries, normalizeVocabKey, sameMeaning } from '../src/domain/vocab';
 import { applyQuizSent, pickQuizEntries, normalizeWritingKey, sameWritingAnswer, applyWritingResult, isWritingRetryDue } from '../src/domain/writing';
 import { buildMissions, summarize, computeStreak, lastDays, normalizeSettings, emptyDay, DEFAULT_SETTINGS, type DayRecord } from '../src/domain/missions';
 import { GRAMMAR, isLang, matchesLangEntry, pickLangEntries, isFreshOrDue, sessionSize, sameLangAnswer, type Lang, type LangEntry, type LangLesson } from '../src/domain/lang';
@@ -249,6 +249,19 @@ function route(method: string, url: string, body: Body, authed: boolean): [numbe
       const r = applyReview(e, body.result, today);
       Object.assign(e, r.fields);
       return [200, { entry: e, changed: r.changed, ack: r.ack, today: todayPayload() }];
+    }
+    case 'POST /api/vocab/check': {
+      // 미리보기용 가짜 판정 — 실제로는 Bedrock이 해석을 본다. 뜻의 첫 두 글자가 들어 있으면 partial, 아니면 wrong
+      const e = v();
+      const answer = String(body.answer ?? '').trim();
+      if (sameMeaning(answer, e.meaning)) return [200, { check: { verdict: 'correct' }, remaining: 150 }];
+      const near = (e.meaning ?? '').slice(0, 2) !== '' && answer.includes((e.meaning ?? '').slice(0, 2));
+      return [200, {
+        check: near
+          ? { verdict: 'partial', comment: '(미리보기) 방향은 맞아요. 다만 "줄이다"보다 "누그러뜨리다" 쪽 뉘앙스가 빠졌어요.' }
+          : { verdict: 'wrong', comment: '(미리보기) 그 뜻은 다른 단어예요. 카드의 뜻과 비교해 보세요.' },
+        remaining: 149,
+      }];
     }
     case 'POST /api/vocab/update': {
       const e = v();

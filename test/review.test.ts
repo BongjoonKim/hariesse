@@ -1,4 +1,4 @@
-import { buildInvokeBody, buildReviewPrompt, parseSentenceReview, responseText, REVIEW_EFFORT } from '../src/lib/bedrock';
+import { buildInvokeBody, buildMeaningPrompt, buildReviewPrompt, parseMeaningCheck, parseSentenceReview, responseText, REVIEW_EFFORT } from '../src/lib/bedrock';
 
 describe('문장 검수 프롬프트', () => {
   it('주어진 것만 넣는다', () => {
@@ -79,5 +79,19 @@ describe('Bedrock 요청 본문 — 생각의 깊이', () => {
 
   it('영작 검수는 high로 깊게 생각시킨다 (사용자 결정 2026-12-15)', () => {
     expect(REVIEW_EFFORT).toBe('high');
+  });
+});
+
+describe('해석 검수 (단어 복습)', () => {
+  it('표현·단어장의 뜻·학습자 해석을 넣는다', () => {
+    const p = buildMeaningPrompt({ text: 'alleviate', kind: 'word', meaning: '완화하다', answer: '줄이다' });
+    expect(p).toBe('표현 (단어/표현): alleviate\n단어장의 뜻: 완화하다\n학습자 해석: 줄이다\n\nJSON으로만 답하라.');
+    expect(buildMeaningPrompt({ text: 'It rains.', kind: 'sentence', answer: '비가 온다' })).not.toContain('단어장의 뜻');
+  });
+
+  it('판정과 한 줄 설명을 읽고, 판정을 못 읽으면 throw', () => {
+    expect(parseMeaningCheck('{"verdict":"Partial","comment":" 뉘앙스 "}')).toEqual({ verdict: 'partial', comment: '뉘앙스' });
+    expect(parseMeaningCheck('{"verdict":"correct","comment":""}')).toEqual({ verdict: 'correct', comment: undefined });
+    expect(() => parseMeaningCheck('{"verdict":"minor"}')).toThrow();
   });
 });

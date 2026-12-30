@@ -344,3 +344,28 @@ describe('Bedrock 단어 응답', () => {
     expect(buildVocabPrompt('bank', 'word')).not.toContain('사용자가 적은 뜻');
   });
 });
+
+describe('sameMeaning (직접 쓴 해석이 카드의 뜻과 같은지)', () => {
+  const { sameMeaning } = jest.requireActual('../src/domain/vocab') as typeof import('../src/domain/vocab');
+
+  it('띄어쓰기·문장부호·괄호 설명은 무시한다', () => {
+    expect(sameMeaning(' 완화 하다. ', '완화하다')).toBe(true);
+    expect(sameMeaning('완화하다', '완화하다 (고통·문제를)')).toBe(true);
+  });
+
+  it('뜻이 여러 개면 하나만 써도, 전부 써도 같다', () => {
+    expect(sameMeaning('경감하다', '완화하다, 경감하다')).toBe(true);
+    expect(sameMeaning('완화하다 경감하다', '완화하다, 경감하다')).toBe(true);
+  });
+
+  it('낱말이 다르면 여기서는 판정하지 않는다 (AI가 본다)', () => {
+    expect(sameMeaning('줄이다', '완화하다, 경감하다')).toBe(false);
+    expect(sameMeaning('완화', '완화하다')).toBe(false);
+  });
+
+  it('빈 답·뜻이 없는 카드는 같지 않다', () => {
+    expect(sameMeaning('  ', '완화하다')).toBe(false);
+    expect(sameMeaning('...', '완화하다')).toBe(false);
+    expect(sameMeaning('완화하다', undefined)).toBe(false);
+  });
+});

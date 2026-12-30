@@ -1,7 +1,7 @@
 import { getConfig, getWebPassword, type AppConfig } from '../../lib/config';
 import { ENV } from '../../lib/constants';
 import { getLearningProgress } from '../../lib/dynamo';
-import { enrichWriting, reviewSentence } from '../../lib/bedrock';
+import { enrichWriting, reviewSentence, checkMeaning } from '../../lib/bedrock';
 import { generateLangBatch, composeLangSentence, reviewLangSentence } from '../../lib/bedrock-lang';
 import { extractLinesFromImage } from '../../lib/bedrock-vision';
 import { captureExpression } from '../../lib/vocab-capture';
@@ -34,6 +34,7 @@ import {
   detectKind,
   applyReview,
   pickDueEntries,
+  sameMeaning,
   MAX_BOX,
   BOX_INTERVAL_DAYS,
   type ReviewResult,
@@ -100,7 +101,7 @@ import {
 } from '../../domain/listening';
 import { CURRICULUM } from '../../domain/curriculum';
 import { findLesson } from '../../domain/learning';
-import type { AddOutcome, ExtractPayload, LangPayload, LibraryPayload, ReviewPayload, TechPayload, TodayPayload } from '../../lib/web-types';
+import type { AddOutcome, ExtractPayload, LangPayload, LibraryPayload, ReviewPayload, TechPayload, TodayPayload, VocabCheckPayload } from '../../lib/web-types';
 import type { VocabEntry, WritingEntry } from '../../lib/types';
 
 /**
@@ -149,6 +150,8 @@ const HISTORY_DAYS = 126;
 /** AI 검수 답 길이·하루 횟수 상한 — 호출마다 Bedrock 1회 */
 const REVIEW_MAX_CHARS = 600;
 const REVIEW_DAILY_CAP = 150;
+/** 단어 복습에서 직접 쓰는 해석 길이 */
+const MEANING_MAX_CHARS = 300;
 
 export const handler = async (event: UrlEvent = {}): Promise<UrlResponse> => {
   const cfg = await getConfig();
@@ -197,6 +200,8 @@ export const handler = async (event: UrlEvent = {}): Promise<UrlResponse> => {
         return json(200, await tech(cfg));
       case 'POST /api/vocab/review':
         return json(200, await reviewVocab(cfg, table, body));
+      case 'POST /api/vocab/check':
+        return json(200, await checkVocab(cfg, table, body));
       case 'POST /api/vocab/update':
         return json(200, await updateVocab(cfg, table, body));
       case 'POST /api/vocab/delete':
@@ -369,6 +374,30 @@ async function reviewVocab(cfg: AppConfig, table: string, body: Body) {
   const r = applyReview(entry, result as ReviewResult, date);
   const merged = (r.changed ? await updateEntry<VocabEntry>(table, 'VOCAB', pageId, r.fields) : undefined) ?? { ...entry, ...r.fields };
   return { entry: merged, changed: r.changed, ack: r.ack, today: await today(cfg, table) };
+}
+
+/**
+ * 복습 중 직접 쓴 해석이 맞는지. 판정만 한다 — 답도 판정도 저장하지 않고 복습 일정도 안 바꾼다(알아요/몰라요는 사용자가 누른다).
+ * 카드의 뜻과 그대로 같으면 AI를 부르지 않는다. 그 밖에는 Bedrock 1회 — 영작 검수와 하루 상한(`REVIEW_DAILY_CAP`)을 같이 쓴다.
+ */
+async function checkVocab(cfg: AppConfig, table: string, body: Body): Promise<VocabCheckPayload> {
+  const pageId = pageIdOf(body);
+  const answer = optionalText(body.answer, MEANING_MAX_CHARS + 1);
+  if (!answer) throw new HttpError(400, '해석을 써 주세요');
+  if (answer.length > MEANING_MAX_CHARS) throw new HttpError(400, `해석은 ${MEANING_MAX_CHARS}자까지예요`);
+  const entry = await getEntry<VocabEntry>(table, 'VOCAB', pageId);
+  if (!entry) throw new HttpError(404, '삭제된 표현이에요');
+
+  const date = kstDate();
+  const used = (await getDay(table, date)).aiReviews ?? 0;
+  if (sameMeaning(answer, entry.meaning)) return { check: { verdict: 'correct' }, remaining: Math.max(0, REVIEW_DAILY_CAP - used) };
+  if (used >= REVIEW_DAILY_CAP) throw new HttpError(429, '오늘 AI 검수 횟수를 다 썼어요. 내일 다시 해 주세요.');
+
+  const check = await checkMeaning(cfg.writingModelId, cfg.bedrockRegion, { text: entry.text, kind: entry.kind ?? detectKind(entry.text), meaning: entry.meaning, answer });
+  // 검수하는 동안 다른 요청이 하루 기록을 바꿨을 수 있어 다시 읽고 센다
+  const day = await getDay(table, date);
+  await putDay(table, { ...day, aiReviews: (day.aiReviews ?? 0) + 1 });
+  return { check, remaining: Math.max(0, REVIEW_DAILY_CAP - (day.aiReviews ?? 0) - 1) };
 }
 
 /** 문자열 칸: 빈 문자열이면 지운다(undefined). 본문에 없는 키는 건드리지 않는다. */

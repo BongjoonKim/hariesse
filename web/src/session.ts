@@ -1,6 +1,6 @@
 import { enterSubmits, h, type Child } from './dom';
 import { act, api, go, langById, rerender, state, toast, upsertLang, upsertVocab, upsertWriting, vocabById, writingById } from './app';
-import type { Lang, LangEntry, LangPayload, ReviewPayload, SentenceReview, TodayPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
+import type { Lang, LangEntry, LangPayload, MeaningCheck, ReviewPayload, SentenceReview, TodayPayload, VocabCheckPayload, VocabEntry, WritingEntry } from '../../src/lib/web-types';
 import { LANG_SPEC } from '../../src/domain/lang';
 import { diffEdits, diffJoiner, diffWords, type DiffOp } from '../../src/domain/text-diff';
 
@@ -12,6 +12,10 @@ interface ReviewSession {
   ids: string[];
   index: number;
   revealed: boolean;
+  /** 직접 쓰는 해석 (안 쓰고 속으로 해도 된다) */
+  answer: string;
+  /** 쓴 해석의 AI 판정 — 해석을 써서 확인했을 때만 */
+  check?: { answer: string; ai: MeaningCheck | 'loading' | { error: string } };
   know: number;
   forgot: number;
   busy: boolean;
@@ -43,7 +47,7 @@ let session: ReviewSession | WriteSession | undefined;
 
 export function startReview(ids: string[], title: string): void {
   if (ids.length === 0) return toast('복습할 표현이 없어요');
-  session = { kind: 'review', title, ids, index: 0, revealed: false, know: 0, forgot: 0, busy: false };
+  session = { kind: 'review', title, ids, index: 0, revealed: false, answer: '', know: 0, forgot: 0, busy: false };
   go('#/session');
 }
 
@@ -135,10 +139,14 @@ function reviewCard(s: ReviewSession): Child {
     return sessionView();
   }
   const long = entry.kind === 'sentence' || entry.text.length > 28;
-  const reveal = () => {
+  // 해석을 썼으면 AI가 맞는지 봐 주고, 안 썼으면(속으로 했으면) 뜻만 보여 준다
+  const confirm = () => {
     s.revealed = true;
+    if (s.answer.trim()) void askMeaning(s, entry.pageId, s.answer.trim());
     rerender();
   };
+  const ai = s.check?.ai;
+  const verdict = meaningVerdict(s);
   return [
     top(s),
     h(
@@ -146,17 +154,84 @@ function reviewCard(s: ReviewSession): Child {
       { class: 'card flash' },
       h('div', { class: `term${long ? ' long' : ''}`, lang: 'en' }, entry.text),
       h('div', { class: 'meta' }, [entry.pos, entry.pronunciation, entry.missCount > 0 && `헷갈림 ${entry.missCount}`].filter(Boolean).join(' · ')),
-      s.revealed ? vocabAnswer(entry) : h('p', { class: 'muted small' }, '뜻을 떠올려 보고 확인하세요')
+      s.revealed
+        ? [s.check && meaningFeedback(s.check), vocabAnswer(entry)]
+        : h('textarea', {
+            id: 'answer',
+            rows: 2,
+            placeholder: '해석을 써 보세요 (속으로 했으면 그냥 뜻 보기)',
+            spellcheck: false,
+            value: s.answer,
+            oninput: (e: Event) => (s.answer = (e.target as HTMLTextAreaElement).value),
+            enterkeyhint: 'send',
+            // Enter = 확인 (빈 칸이면 뜻만 보기), Shift+Enter = 줄바꿈. 한글 조합 중의 Enter는 조합 확정이라 건드리지 않는다
+            onkeydown: (e: KeyboardEvent) => {
+              if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+              e.preventDefault();
+              if (!e.repeat) confirm();
+            },
+          })
     ),
-    s.revealed
+    !s.revealed
       ? h(
           'div',
           { class: 'duo' },
-          h('button', { class: 'btn bad', disabled: s.busy, onclick: () => void answerReview(s, entry, 'forgot') }, '❌ 몰라요'),
-          h('button', { class: 'btn', disabled: s.busy, onclick: () => void answerReview(s, entry, 'know') }, '✅ 알아요')
+          h('button', { class: 'btn ghost', onclick: () => ((s.answer = ''), confirm()) }, '뜻 보기'),
+          h('button', { class: 'btn', onclick: confirm }, '✍️ 해석 확인')
         )
-      : h('button', { class: 'btn block', style: 'margin-top:16px', onclick: reveal }, '뜻 보기'),
+      : ai === 'loading'
+        ? null // AI 판정이 올 때까지 넘어가는 버튼을 숨긴다 (영작과 같은 규칙)
+        : h(
+            'div',
+            { class: 'duo' },
+            // AI 판정이 있으면 그쪽 버튼을 눈에 띄게 — 누르는 건 사용자다 (판정이 틀릴 수 있다)
+            h('button', { class: `btn ${verdict === 'correct' ? 'ghost' : 'bad'}`, disabled: s.busy, onclick: () => void answerReview(s, entry, 'forgot') }, '❌ 몰라요'),
+            h('button', { class: `btn${verdict && verdict !== 'correct' ? ' ghost' : ''}`, disabled: s.busy, onclick: () => void answerReview(s, entry, 'know') }, '✅ 알아요')
+          ),
   ];
+}
+
+/** 쓴 해석의 AI 판정 (판정 중·오류·안 썼으면 undefined) */
+function meaningVerdict(s: ReviewSession): MeaningCheck['verdict'] | undefined {
+  const ai = s.check?.ai;
+  return typeof ai === 'object' && 'verdict' in ai ? ai.verdict : undefined;
+}
+
+const MEANING_LABEL: Record<MeaningCheck['verdict'], [tag: string, text: string]> = {
+  correct: ['correct', '✅ 맞아요'],
+  partial: ['minor', '✏️ 조금 달라요'],
+  wrong: ['wrong', '❌ 뜻이 달라요'],
+};
+
+function meaningFeedback(check: NonNullable<ReviewSession['check']>): HTMLElement {
+  const ai = check.ai;
+  const judged = typeof ai === 'object' && 'verdict' in ai ? ai : undefined;
+  return h(
+    'div',
+    { class: 'ai-box mine-meaning' },
+    h(
+      'div',
+      { class: 'ai-head' },
+      h('span', { class: 'small muted' }, '내가 쓴 해석'),
+      judged && h('span', { class: `tag ${MEANING_LABEL[judged.verdict][0]}` }, MEANING_LABEL[judged.verdict][1])
+    ),
+    h('div', { class: 'typed' }, check.answer),
+    ai === 'loading' && h('div', { class: 'muted small' }, '🤖 AI가 해석을 보는 중…'),
+    typeof ai === 'object' && 'error' in ai && h('div', { class: 'muted small' }, `🤖 AI 판정을 못 받았어요: ${ai.error} — 아래 뜻과 비교해서 직접 골라 주세요.`),
+    judged?.comment && h('div', { class: 'note' }, `🤖 ${judged.comment}`)
+  );
+}
+
+async function askMeaning(s: ReviewSession, pageId: string, answer: string): Promise<void> {
+  const check: NonNullable<ReviewSession['check']> = { answer, ai: 'loading' };
+  s.check = check;
+  try {
+    check.ai = (await api<VocabCheckPayload>('/vocab/check', { pageId, answer })).check;
+  } catch (err) {
+    check.ai = { error: (err as Error).message };
+  }
+  // 그 사이 다음 카드로 넘어갔으면 화면을 다시 그리지 않는다
+  if (s.check === check) rerender();
 }
 
 export function vocabAnswer(entry: VocabEntry): HTMLElement {
@@ -182,6 +257,8 @@ async function answerReview(s: ReviewSession, entry: VocabEntry, result: 'know' 
     s[result]++;
     s.index++;
     s.revealed = false;
+    s.answer = '';
+    s.check = undefined;
   }
   rerender();
 }
@@ -504,7 +581,10 @@ function aiFeedback(ai: SentenceReview | 'loading' | { error: string }, answer: 
   );
 }
 
-/** 복습 화면 단축키: Space/Enter = 뜻 보기, ←/1 = 몰라요, →/2 = 알아요. 영작 결과 화면에서는 Enter = 다음. */
+/**
+ * 복습 화면 단축키 (입력칸 밖에서): Space/Enter = 뜻 보기, ←/1 = 몰라요, →/2 = 알아요, 해석을 써서 판정을 받았으면 Enter = AI 판정대로.
+ * 영작 결과 화면에서는 Enter = 다음.
+ */
 export function sessionKey(e: KeyboardEvent): void {
   if (!session || !location.hash.startsWith('#/session') || session.index >= session.ids.length) return;
   if (session.kind === 'write') {
@@ -522,10 +602,14 @@ export function sessionKey(e: KeyboardEvent): void {
       session.revealed = true;
       rerender();
     }
-  } else if (e.key === 'ArrowLeft' || e.key === '1') void answerReview(session, entry, 'forgot');
+  } else if (session.check?.ai === 'loading') return;
+  else if (e.key === 'Enter' && !e.repeat && meaningVerdict(session)) void answerReview(session, entry, meaningVerdict(session) === 'correct' ? 'know' : 'forgot');
+  else if (e.key === 'ArrowLeft' || e.key === '1') void answerReview(session, entry, 'forgot');
   else if (e.key === 'ArrowRight' || e.key === '2') void answerReview(session, entry, 'know');
 }
 
 export function focusSession(): void {
   if (session?.kind === 'write' && !session.result) document.getElementById('answer')?.focus();
+  // 단어 복습도 해석을 바로 쓸 수 있게 (안 쓰고 Enter를 누르면 뜻만 본다)
+  if (session?.kind === 'review' && !session.revealed) document.getElementById('answer')?.focus();
 }
