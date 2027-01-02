@@ -4,6 +4,7 @@ import { extractFromImage, imageFrom } from './capture';
 import { canSpeak, speak, speakingId, stopSpeaking } from './speak';
 import { startDailyWriting, startDueReview } from './session';
 import { langPreparing, startLang } from './lang';
+import { settingsCard } from './pages';
 import type { AddOutcome, AddTarget, Mission, TodayPayload } from '../../src/lib/web-types';
 
 /** 오늘 화면 — 미션 목록, 진행률, 연속 기록. */
@@ -19,6 +20,8 @@ const ui = {
   extracting: false,
   outcomes: [] as AddOutcome[],
   bookMemo: undefined as string | undefined,
+  /** 하루 목표(미션별 개수) 카드를 펼쳤는지 */
+  goalsOpen: false,
 };
 
 export function todayView(): Child {
@@ -55,7 +58,25 @@ export function todayView(): Child {
         )
       )
     ),
-    h('div', { class: 'section-title' }, '할 일'),
+    h(
+      'div',
+      { class: 'section-title row' },
+      h('span', { class: 'grow' }, '할 일'),
+      h(
+        'button',
+        {
+          class: 'link small',
+          'aria-expanded': String(ui.goalsOpen),
+          onclick: () => {
+            ui.goalsOpen = !ui.goalsOpen;
+            rerender();
+          },
+        },
+        ui.goalsOpen ? '닫기' : '⚙️ 개수 조절'
+      )
+    ),
+    // 꺼 둔(0) 미션은 목록에 없으므로 여기서 다시 켤 수 있어야 한다
+    ui.goalsOpen && h('div', { style: 'margin-bottom:12px' }, settingsCard(t, () => (ui.goalsOpen = false))),
     h('div', { class: 'stack' }, t.missions.map((m) => missionCard(m, t))),
     t.summary.complete && h('div', { class: 'banner', style: 'margin-top:12px' }, '🎉 오늘 미션을 다 했어요. 내일도 이어 가요!'),
   ];

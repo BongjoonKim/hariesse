@@ -155,7 +155,8 @@ export function meView(): Child {
   ];
 }
 
-function settingsCard(t: TodayPayload): HTMLElement {
+/** 하루 목표(미션별 개수) 입력 카드. 기록 탭과 오늘 탭의 `개수 조절`이 같이 쓴다. */
+export function settingsCard(t: TodayPayload, onSaved?: () => void): HTMLElement {
   const s = t.settings;
   const num = (label: string, name: string, value: number) =>
     h('label', { class: 'field' }, label, h('input', { type: 'number', name, min: 0, max: 50, inputmode: 'numeric', value }));
@@ -177,7 +178,10 @@ function settingsCard(t: TodayPayload): HTMLElement {
     form.querySelectorAll<HTMLInputElement>('input[name]').forEach((el) => {
       body[el.name] = el.type === 'checkbox' ? el.checked : el.type === 'number' ? Number(el.value) : el.value;
     });
-    if (await act('/settings', body)) toast('목표를 바꿨어요');
+    if (await act('/settings', body)) {
+      toast('목표를 바꿨어요');
+      onSaved?.();
+    }
     rerender();
   };
   return h('div', { class: 'card stack' }, form, h('button', { class: 'btn sm', onclick: () => void save() }, '저장'));
